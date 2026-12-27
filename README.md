@@ -1,0 +1,41 @@
+# 911 GT3 RS
+
+A Porsche 911 GT3 RS in 3D that you can walk around, sit in and drive. Next.js, three.js, no game engine and no sound files: the engine is worked out in code.
+
+```bash
+npm install
+npm run dev     # http://localhost:3000
+npm test        # the driving physics
+npm run build
+```
+
+## Controls
+
+| | |
+| --- | --- |
+| W or ↑ | Accelerate (starts the engine and shuts the doors) |
+| S, ↓ or space | Brake |
+| A and D, or ← and → | Steer |
+| E | Engine on or off |
+| H | Horn |
+| C | Driver's seat, or outside |
+| Drag | Look around; on the steering wheel, turn it |
+| Scroll | Sit down, or step out |
+
+The doors, the start button and the switches in the cabin are clicked on the car itself. Touch screens get pedals.
+
+## Where things are
+
+- `src/components/showroom.tsx`: the page around the car
+- `src/scene/scene.ts`: puts everything together; camera, doors, switches, input
+- `src/scene/drive.ts`: physics and the shape of the road. The car stays put and the road moves
+- `src/scene/world.ts`: road, street lamps, trees
+- `src/scene/shaders.ts`, `materials.ts`, `backdrop.ts`, `dash.ts`, `sound.ts`: what they say
+- `src/scene/paints.ts`: the colours to choose from
+- `scripts/build-car.mjs`: makes `public/car.glb` out of the original model in `rough/`
+
+## Credits
+
+Car model: "Porsche 911 Gt3 Rs" by [musiss](https://sketchfab.com/musiss) on Sketchfab, CC Attribution. Changed: made smaller, retextured, and split into parts that move.
+
+A fan project, not made or endorsed by Porsche AG. Porsche and 911 GT3 RS are its trademarks.

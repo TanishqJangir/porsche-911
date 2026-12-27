@@ -1,0 +1,211 @@
+"use client";
+
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { News, Pedal, Scene } from "@/scene/scene";
+import { PAINTS } from "@/scene/paints";
+
+const PEDALS: { pedal: Pedal; name: string; sign: string }[] = [
+  { pedal: "left", name: "Steer left", sign: "Left" },
+  { pedal: "right", name: "Steer right", sign: "Right" },
+  { pedal: "brake", name: "Brake", sign: "Brake" },
+  { pedal: "gas", name: "Accelerate", sign: "Go" },
+];
+
+const ring = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white";
+
+function Button({ children, main, ...rest }: { children: ReactNode; main?: boolean } & React.ComponentProps<"button">) {
+  return (
+    <button
+      type="button"
+      className={`pointer-events-auto cursor-pointer rounded-full text-sm font-medium transition-[background-color,scale] active:scale-[0.97] disabled:cursor-default disabled:opacity-50 ${ring} ${main ? "bg-white px-7 py-3 text-black hover:bg-white/85" : "bg-black/45 px-5 py-3 text-white hover:bg-black/70"}`}
+      {...rest}
+    >
+      {children}
+    </button>
+  );
+}
+
+// The whole page: the car, and the few words and buttons around it.
+export function Showroom() {
+  const sceneRef = useRef<HTMLDivElement>(null);
+  const switchesRef = useRef<HTMLDivElement>(null);
+  const carRef = useRef<Scene | null>(null);
+  const [loaded, setLoaded] = useState(0); // from 0 to 1, or -1 when it failed
+  const [news, setNews] = useState<News>({ on: false, seat: false, driving: false, speed: 0, gear: "N" });
+  const [wheel, setWheel] = useState(false); // the driving controls are out
+  const [muted, setMuted] = useState(false);
+  const [paint, setPaint] = useState(0);
+
+  useEffect(() => {
+    let gone = false;
+    // three.js is only fetched once the page is up.
+    import("@/scene/scene")
+      .then(({ mountCar }) => {
+        if (gone) return;
+        carRef.current = mountCar(sceneRef.current!, switchesRef.current!, {
+          loading: setLoaded,
+          news(next) {
+            setNews((old) => ((Object.keys(next) as (keyof News)[]).every((key) => old[key] === next[key]) ? old : next));
+            if (next.driving) setWheel(true);
+          },
+        });
+      })
+      .catch((error) => {
+        console.warn("The scene could not start:", error);
+        if (!gone) setLoaded(-1);
+      });
+    return () => {
+      gone = true;
+      carRef.current?.leave();
+      carRef.current = null;
+    };
+  }, []);
+
+  function press(pedal: Pedal, down: boolean) {
+    carRef.current?.press(pedal, down);
+  }
+
+  const ready = loaded === 1;
+  const idle = ready && !wheel;
+
+  return (
+    <main className="relative isolate h-dvh w-full cursor-grab touch-none overflow-hidden bg-[#07090d] text-white select-none active:cursor-grabbing">
+      <div ref={sceneRef} aria-hidden="true" className="pointer-events-none absolute inset-0 -z-10" />
+      {/* The scene puts a real button over each door and switch of the car, for clicks, keys and screen readers. */}
+      <div ref={switchesRef} className="pointer-events-none absolute inset-0 -z-10" />
+
+      <div className="pointer-events-none flex h-full flex-col justify-between p-5 sm:p-8">
+        <header className="flex items-center gap-4">
+          <span className="text-lg font-semibold tracking-tight">911 GT3 RS</span>
+          <Button
+            aria-pressed={muted}
+            onClick={() => {
+              carRef.current?.mute(!muted);
+              setMuted(!muted);
+            }}
+          >
+            {muted ? "Sound off" : "Sound on"}
+          </Button>
+        </header>
+
+        {loaded < 1 && (
+          <div role="status" className="flex flex-col items-start gap-3">
+            {loaded < 0 ? (
+              <>
+                <p className="max-w-xs">The car could not be loaded. Check your connection, or try a browser with WebGL 2.</p>
+                <Button main onClick={() => location.reload()}>
+                  Try again
+                </Button>
+              </>
+            ) : (
+              <>
+                <p className="text-sm text-white/85">Bringing the car round</p>
+                <div className="h-1 w-48 overflow-hidden rounded-full bg-white/15">
+                  <div className="h-full origin-left bg-white transition-transform duration-300" style={{ transform: `scaleX(${loaded})` }} />
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {idle && (
+          <div className="flex flex-col items-start gap-5">
+            {!news.seat && (
+              <>
+                <div>
+                  <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">Get in and drive</h1>
+                  <p className="mt-2 max-w-sm text-sm leading-relaxed text-white/85">Drag to look around, open the doors, and sit down behind the wheel.</p>
+                </div>
+                <fieldset className="flex items-center gap-1">
+                  <legend className="sr-only">Paint</legend>
+                  {PAINTS.map(({ name, dot }, i) => (
+                    <label key={name} title={name} className="pointer-events-auto grid size-10 cursor-pointer place-items-center rounded-full has-focus-visible:outline-2 has-focus-visible:outline-white">
+                      <input
+                        type="radio"
+                        name="paint"
+                        aria-label={name}
+                        checked={paint === i}
+                        onChange={() => {
+                          carRef.current?.paint(i);
+                          setPaint(i);
+                        }}
+                        className="peer sr-only"
+                      />
+                      <span className="size-6 rounded-full ring-1 ring-white/35 transition-shadow peer-checked:ring-2 peer-checked:ring-white peer-checked:ring-offset-3 peer-checked:ring-offset-[#0c0f13]" style={{ backgroundColor: dot }} />
+                    </label>
+                  ))}
+                  <span className="ml-2 text-sm text-white/85">{PAINTS[paint].name}</span>
+                </fieldset>
+              </>
+            )}
+            <div className="flex gap-2">
+              <Button
+                main
+                onClick={() => {
+                  carRef.current?.turnKey(true);
+                  setWheel(true);
+                }}
+              >
+                Drive
+              </Button>
+              <Button onClick={() => carRef.current?.sit(!news.seat)}>{news.seat ? "Step out" : "Sit inside"}</Button>
+            </div>
+            {!news.seat && (
+              <p className="text-xs text-white/70">
+                Car model by{" "}
+                <a href="https://sketchfab.com/musiss" className={`pointer-events-auto underline underline-offset-2 ${ring}`}>
+                  musiss
+                </a>
+                , CC Attribution. A fan project, not made or endorsed by Porsche AG.
+              </p>
+            )}
+          </div>
+        )}
+
+        {ready && wheel && (
+          <div className="flex flex-col items-start gap-4">
+            <p className="flex items-baseline gap-2 tabular-nums">
+              <span className="text-6xl leading-none font-semibold tracking-tight">{news.speed}</span>
+              <span className="text-sm text-white/85">km/h, gear {news.gear}</span>
+            </p>
+            <p className="text-sm text-white/85 pointer-coarse:hidden">W to go, S to brake, A and D to steer, H for the horn</p>
+            <div className="hidden w-full justify-between gap-2 pointer-coarse:flex">
+              {[PEDALS.slice(0, 2), PEDALS.slice(2)].map((pair) => (
+                <div key={pair[0].pedal} className="flex gap-2">
+                  {pair.map(({ pedal, name, sign }) => (
+                    <button
+                      key={pedal}
+                      type="button"
+                      aria-label={name}
+                      onPointerDown={(event) => {
+                        event.currentTarget.setPointerCapture(event.pointerId);
+                        press(pedal, true);
+                      }}
+                      onPointerUp={() => press(pedal, false)}
+                      onLostPointerCapture={() => press(pedal, false)}
+                      onContextMenu={(event) => event.preventDefault()}
+                      className={`pointer-events-auto h-16 w-19 touch-none rounded-2xl text-sm font-medium transition-[background-color,scale] active:scale-95 ${ring} ${pedal === "gas" ? "bg-white text-black" : "bg-black/50"}`}
+                    >
+                      {sign}
+                    </button>
+                  ))}
+                </div>
+              ))}
+            </div>
+            <div className="flex gap-2">
+              <Button onClick={() => carRef.current?.sit(!news.seat)}>{news.seat ? "View from outside" : "View from the seat"}</Button>
+              <Button
+                onClick={() => {
+                  carRef.current?.home();
+                  setWheel(false);
+                }}
+              >
+                Park the car
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
+    </main>
+  );
+}
