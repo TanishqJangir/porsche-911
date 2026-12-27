@@ -2,10 +2,10 @@ import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { Car } from "./drive";
 import { chance, CROSSINGS, HOUSES, LAMPS, LEAVES, LIGHT, PALMS, PINES, ROADS, WHEEL, type House, type Tree } from "./map";
-import { GROUND_PLACE, HOUSE, HOUSE_PLACE, ISLAND, PROP, PROP_PLACE, ROAD, TREE, TREE_PLACE, type Uniforms } from "./shaders";
+import { GROUND_PLACE, HOUSE, HOUSE_PLACE, ISLAND, PROP, PROP_PLACE, ROAD, SMOKE, SMOKE_LIFE, SMOKE_PLACE, TREE, TREE_PLACE, type Uniforms } from "./shaders";
 
 // The island as one can see it. It is laid out once; the car stays at the middle of the scene and the island moves.
-const { sin, cos, max, min, hypot, atan2, round, PI } = Math;
+const { sin, cos, abs, max, min, hypot, atan2, round, PI } = Math;
 
 function painted(geometry: THREE.BufferGeometry, tint: THREE.Vector3Tuple) {
   const { count } = geometry.attributes.position;
@@ -288,10 +288,33 @@ export function makeWorld(uniforms: Uniforms) {
     LIGHT.r,
   );
 
+  // The oldest puff makes room for the newest.
+  const PUFFS = 256,
+    places = new THREE.BufferAttribute(new Float32Array(PUFFS * 3), 3),
+    births = new THREE.BufferAttribute(new Float32Array(PUFFS * 2).fill(-9), 2);
+  const smoke = new THREE.Points(new THREE.BufferGeometry().setAttribute("position", places).setAttribute("puff", births), new THREE.ShaderMaterial({ vertexShader: SMOKE_PLACE, fragmentShader: SMOKE, uniforms, transparent: true, depthWrite: false }));
+  smoke.frustumCulled = false;
+  smoke.renderOrder = 5;
+  flat.add(smoke); // not in the mirror either: that has another size
+  let puffs = 0,
+    puffed = 0;
+  function puff({ x, z, heading, slip, v }: Car, time: number) {
+    if (abs(slip) < 0.15 || v < 4 || time - puffed < (SMOKE_LIFE * 2) / PUFFS) return;
+    puffed = time;
+    for (const side of [-0.78, 0.78]) {
+      const i = puffs++ % PUFFS;
+      places.setXYZ(i, x + side * cos(heading) - 1.25 * sin(heading), 0.2, z - side * sin(heading) - 1.25 * cos(heading));
+      births.setXY(i, time, chance(puffs, 7));
+    }
+    places.needsUpdate = births.needsUpdate = true;
+  }
+
   return {
     group,
     flat,
-    lay({ x, z, heading }: Car, time: number) {
+    lay(car: Car, time: number) {
+      puff(car, time);
+      const { x, z, heading } = car;
       const c = cos(heading),
         d = sin(heading);
       group.rotation.y = -heading;

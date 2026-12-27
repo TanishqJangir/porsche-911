@@ -109,7 +109,7 @@ function render(rate: number, seconds: number, rpmAt: (t: number) => number, kin
 export function makeEngine() {
   let context: AudioContext | undefined;
   let start: AudioBuffer | undefined, stop: AudioBuffer, hiss: AudioBuffer;
-  let tone: BiquadFilterNode, volume: GainNode, blend: GainNode, wind: GainNode, out: GainNode;
+  let tone: BiquadFilterNode, volume: GainNode, blend: GainNode, wind: GainNode, squeal: GainNode, out: GainNode;
   let voice: { source: AudioBufferSourceNode; gain: GainNode } | undefined;
   let steady: { source: AudioBufferSourceNode; gain: GainNode }[] = [];
   let since = 0,
@@ -153,6 +153,17 @@ export function makeEngine() {
         wind = context.createGain();
         wind.gain.value = 0;
         air.connect(low).connect(wind).connect(out);
+        // Tyres that slide sing at two pitches.
+        squeal = context.createGain();
+        squeal.gain.value = 0;
+        for (const pitch of [960, 1370]) {
+          const band = context.createBiquadFilter();
+          band.type = "bandpass";
+          band.frequency.value = pitch;
+          band.Q.value = 14;
+          air.connect(band).connect(squeal);
+        }
+        squeal.connect(out);
         air.start();
       }
       void context.resume();
@@ -273,13 +284,14 @@ export function makeEngine() {
       play(on ? start : stop, on);
     },
     // Once a frame. A sportier mode opens the exhaust; from the driver's seat it is duller and much quieter, so that the music can be heard.
-    drive(asked: number, gas: number, speed: number, inside: number, mode: number) {
+    drive(asked: number, gas: number, speed: number, inside: number, mode: number, slide: number) {
       if (!context) return;
       const now = context.currentTime,
         fast = speed / TOP;
       tone.frequency.setTargetAtTime((6500 - 4900 * inside) * (1 + mode * 0.4) * (0.55 + 0.45 * max(gas, 1 - fast * 3)), now, 0.08);
       volume.gain.setTargetAtTime((0.32 - 0.26 * inside) * (1 + mode * 0.18) * (rolling ? 0.62 + 0.38 * gas : 1), now, 0.06);
       wind.gain.setTargetAtTime(fast * fast * (0.5 - 0.42 * inside) + min(1, speed / 8) * (0.03 - 0.022 * inside), now, 0.15);
+      squeal.gain.setTargetAtTime(slide * (1.5 - inside), now, 0.07);
       if (!running) return;
       if (!rolling && steady.length === STEADY.length && steady.every(Boolean) && age() > CATCH + 0.55 && asked > IDLE * 1.15) {
         rolling = true;

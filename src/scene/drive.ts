@@ -31,6 +31,8 @@ export function makeCar({ x, z, heading } = SPOTS[0]) {
     z,
     heading, // where the nose points: 0 is along z, and more is further to the left
     yaw: 0, // how fast it turns to the left, in radians a second
+    drift: 0, // the way it slides round a bend: 1 to the left, -1 to the right, 0 when the tyres hold
+    slip: 0, // how far the nose is turned to the left of the way it really goes
     bump: 0, // how hard it has just run into something, in m/s
     v: 0, // backwards below 0
     pull: 0, // how hard it speeds up (+) or slows down (-), in m/s²
@@ -96,22 +98,25 @@ export const grip = (v: number) => min(LOCK, (atan((WHEELBASE * 9.5) / max(v * v
 
 const REACH = 1.3, // from the middle of the car to those of its nose and its tail
   ROUND = 0.98; // each of the three as a circle: that is what bumps into things
-// Moves it a little along its nose, and out of whatever it has run into.
+// Moves it a little the way it goes (along its nose, unless it slides), and out of whatever it has run into.
 function move(car: Car, by: number) {
-  car.x += sin(car.heading) * by;
-  car.z += cos(car.heading) * by;
+  const wx = sin(car.heading - car.slip),
+    wz = cos(car.heading - car.slip);
+  car.x += wx * by;
+  car.z += wz * by;
   for (const at of [REACH, 0, -REACH]) {
     const dx = sin(car.heading),
       dz = cos(car.heading);
     const hit = push(car.x + dx * at, car.z + dz * at, ROUND);
     if (!hit) continue;
     const { deep, nx, nz } = hit,
-      into = dx * nx + dz * nz;
+      into = wx * nx + wz * nz;
     car.x += nx * deep;
     car.z += nz * deep;
     // A knock on the nose or the tail also turns the car along the wall.
     car.heading += (deep * at * (dz * nx - dx * nz)) / (at * at + 1.5);
     if (car.v * into >= 0) continue;
+    car.drift = 0;
     car.bump = max(car.bump, abs(car.v * into));
     car.v *= 1 - into * into;
   }
@@ -130,9 +135,14 @@ export function step(car: Car, input: Input, on: boolean, dt: number) {
     if (car.rest > 0.3) car.gear = -1;
     else if (!back) car.gear = 1;
   }
+  // Space while steering makes the tail step out. It stays out for as long as the wheel is held over, with Space or the gas.
+  const into = input.steer && abs(input.steer) > 0.3 ? -sign(input.steer) : 0;
+  if (car.v < 5 || car.gear < 1 || !into) car.drift = 0;
+  else if (input.brake && car.v > 8) car.drift = into;
+  else if (into !== car.drift || !(input.gas || input.brake)) car.drift = 0;
   const reverse = car.gear < 0 && on;
   const gas = on ? (reverse ? back : input.gas) : 0,
-    brake = max(input.brake, reverse ? input.gas : back);
+    brake = max(car.drift ? 0 : input.brake, reverse ? input.gas : back);
   car.gas = gas;
   car.brake = brake;
   const before = car.v,
@@ -153,7 +163,8 @@ export function step(car: Car, input: Input, on: boolean, dt: number) {
     thrust = gas * min(engine, 11 * min(1, 0.7 + pace * 0.0375));
   }
   // The faster it goes, the harder the wing presses the tyres down and the harder it can brake.
-  const slow = brake * (22 + 0.0016 * pace * pace) + 0.25 + DRAG * pace * pace + (firm ? 0 : min(12, 0.4 + 0.004 * pace * pace)) + (car.gear && !gas ? ((35 / GEARS[max(car.gear, 1) - 1]) * turns) / REDLINE : 0);
+  // Sideways, the tyres scrub off some speed.
+  const slow = abs(sin(car.slip)) * 4 + (car.drift ? input.brake * 2 : 0) + brake * (22 + 0.0016 * pace * pace) + 0.25 + DRAG * pace * pace + (firm ? 0 : min(12, 0.4 + 0.004 * pace * pace)) + (car.gear && !gas ? ((35 / GEARS[max(car.gear, 1) - 1]) * turns) / REDLINE : 0);
   car.v += (car.gear < 0 ? -1 : 1) * thrust * dt;
   car.v -= sign(car.v) * min(abs(car.v), slow * dt);
   car.v = car.lever === "P" ? 0 : min(TOP, car.v);
@@ -168,10 +179,13 @@ export function step(car: Car, input: Input, on: boolean, dt: number) {
 
   // Tyres hold about this much, and less on grass. Sharper steering gets better tyres too, or it would not be felt at speed.
   const most = ((firm ? 11 : 6.5) * max(1, sense)) / max(car.v * car.v, 1);
+  // The slide takes the nose further round than the car goes. When the tyres hold again, it goes where the nose points.
+  const slid = car.slip;
+  car.slip += (car.drift * 0.7 * min(1, 45 / max(pace, 1)) - car.slip) * (1 - exp(-dt * (car.drift ? 4 : 3)));
   const way = car.v * dt,
-    turn = max(-most, min(most, -tan((car.steer / LOCK) * TYRES) / WHEELBASE)) * way;
+    turn = max(-most, min(most, -tan((car.steer / LOCK) * TYRES) / WHEELBASE)) * way * (car.drift ? 1.25 : 1);
   car.yaw = turn / dt;
-  car.heading += turn;
+  car.heading += turn + (car.drift ? car.slip - slid : 0);
   // In short steps: at top speed a wall is thinner than a frame.
   const steps = ceil(abs(way) / 0.8);
   for (let i = 0; i < steps && car.v; i++) move(car, (sign(car.v) * abs(way)) / steps);
@@ -196,6 +210,6 @@ export function step(car: Car, input: Input, on: boolean, dt: number) {
       }
     }
   }
-  const wanted = !on ? 0 : !car.gear || revving ? IDLE + gas * (7200 - IDLE) : max(IDLE + gas * 1800 * max(0, 1 - speed / 6), turning(speed, car.gear) - (car.cut > 0 ? 600 : 0));
+  const wanted = !on ? 0 : !car.gear || revving ? IDLE + gas * (7200 - IDLE) : max(IDLE + gas * 1800 * max(0, 1 - speed / 6), turning(speed, car.gear) + abs(car.slip) * gas * 2200 - (car.cut > 0 ? 600 : 0));
   car.rpm += (min(REDLINE, wanted) - car.rpm) * (1 - exp(-dt * (wanted > car.rpm ? 9 : 14)));
 }

@@ -224,3 +224,45 @@ test("the steering sensitivity is felt at any speed, and leaves full lock for a 
   }
   assert.ok(turned(0.4, 0, 4).steer > LOCK * 0.99);
 });
+
+test("Space in a bend makes it drift, and it goes on with the gas until the wheel is let go", () => {
+  for (const steer of [-1, 1]) {
+    const side = -steer;
+    const car = inGear();
+    car.v = 25;
+    const plain = inGear();
+    plain.v = 25;
+    run(plain, { gas: 1, brake: 0, steer }, 1);
+    assert.equal(plain.slip, 0);
+    const { heading } = car;
+    run(car, { gas: 1, brake: 1, steer }, 1);
+    assert.ok(car.slip * side > 0.5, `the nose is ${car.slip} off`);
+    assert.ok((car.heading - heading) * side > (plain.heading - heading) * side + 0.5);
+    assert.ok(car.v > 15, "Space no longer stops it");
+    run(car, { gas: 1, brake: 0, steer }, 1);
+    assert.ok(car.slip * side > 0.5);
+    // The other way in one go.
+    run(car, { gas: 1, brake: 1, steer: -steer }, 1);
+    assert.ok(car.slip * side < -0.5);
+    run(car, { gas: 1, brake: 0, steer: null }, 2);
+    assert.ok(Math.abs(car.slip) < 0.01);
+  }
+});
+
+test("Space without steering, or at a crawl, is still the brake", () => {
+  const car = inGear();
+  car.v = 25;
+  run(car, { gas: 0, brake: 1, steer: null }, 2);
+  assert.equal(car.v, 0);
+  car.v = 6;
+  run(car, { gas: 0, brake: 1, steer: 1 }, 1);
+  assert.equal(car.v, 0);
+  assert.equal(car.slip, 0);
+});
+
+test("it does not drift through a wall", () => {
+  const car = makeCar(SPOTS[1]);
+  select(car, "D", true);
+  roam(car, { gas: 1, brake: 0, steer: null }, 1.5);
+  roam(car, { gas: 1, brake: 1, steer: 1 }, 6, () => assert.ok(!push(car.x, car.z, 0.5)));
+});

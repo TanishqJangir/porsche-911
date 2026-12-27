@@ -15,7 +15,7 @@ npm run build
 | --- | --- |
 | W or ↑ | Accelerate (starts the engine and shuts the doors) |
 | S or ↓ | Brake. Held on once the car stands: reverse, and the view turns to the back until it goes forward again |
-| Space | Brake only |
+| Space | Brake. While steering, above 30 km/h: drift. Keep steering and hold W to stay in it, let go of the steering to end it |
 | P | Park |
 | D | Drive (while in P; after that it steers) |
 | M | Manual on or off |

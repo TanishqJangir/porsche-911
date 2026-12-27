@@ -288,7 +288,7 @@ export function Showroom() {
                 {news.say || (news.on && news.lever === "P" ? "Press D to drive" : "")}
               </p>
               <p className="max-w-md text-sm leading-relaxed text-white/85 pointer-coarse:hidden">
-                P is park, D is drive, M is manual, V changes the view. W to go, A and D to steer, F gear up, C gear down. S brakes; keep it held at 0 to reverse. The island is all yours: turn round, leave the road, go anywhere. L is headlights, Z and X the turn signals, B music.
+                P is park, D is drive, M is manual, V changes the view. W to go, A and D to steer, F gear up, C gear down. S brakes; keep it held at 0 to reverse. Space while steering drifts: keep steering with W held to stay in it. The island is all yours: turn round, leave the road, go anywhere. L is headlights, Z and X the turn signals, B music.
               </p>
               <div className="hidden w-full justify-between gap-2 pointer-coarse:flex">
                 {[PEDALS.slice(0, 2), PEDALS.slice(2)].map((pair) => (

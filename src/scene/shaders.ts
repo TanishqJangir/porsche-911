@@ -353,6 +353,31 @@ void main() {
   gl_FragColor = vec4(mist(c, vPlace), 1.);
 }`;
 
+// The smoke of sliding tyres. Each puff rises, grows and thins out; puff.x is when it came, puff.y tells them apart.
+export const SMOKE_LIFE = 1.6;
+export const SMOKE_PLACE = `
+attribute vec2 puff;
+uniform float uTime;
+uniform vec2 uRes;
+varying float vAge;
+varying float vSeed;
+void main() {
+  vAge = (uTime - puff.x) / ${n(SMOKE_LIFE)};
+  vSeed = puff.y;
+  vec4 at = viewMatrix * modelMatrix * vec4(position + vec3(puff.y - .5, .5 + puff.y, .5 - puff.y) * vAge, 1.);
+  gl_Position = projectionMatrix * at;
+  gl_PointSize = (.7 + 2.6 * sqrt(clamp(vAge, 0., 1.))) * projectionMatrix[1][1] * uRes.y * .5 / max(-at.z, .5);
+}`;
+export const SMOKE = `${NOISE}
+varying float vAge;
+varying float vSeed;
+void main() {
+  vec2 p = gl_PointCoord * 2. - 1.;
+  float thick = smoothstep(1., .1, length(p) + .5 * noise(p * 2.2 + vSeed * 60.)) * step(0., vAge) * smoothstep(1., .15, vAge) * .3;
+  if (thick < .004) discard;
+  gl_FragColor = vec4(mix(vec3(.36, .31, .37), vec3(.62, .46, .42), .5 - .5 * p.y), thick);
+}`;
+
 export const FINISH = `${NOISE}
 uniform sampler2D uPicture;
 uniform vec2 uRes;

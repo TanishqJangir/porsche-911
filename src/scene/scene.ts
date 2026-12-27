@@ -468,7 +468,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, map: HT
     const near_ = ease(0, 0.6, way),
       inside = ease(0.5, 1, way);
     // From the nose, past the side, to the tail and back.
-    const free = mix(PI / 2 - 0.98 * cos(orbit * 0.075), PI * (1 - around), chase) + turn + yaw + lean;
+    const free = mix(PI / 2 - 0.98 * cos(orbit * 0.075), PI * (1 - around), chase) + turn + yaw + lean + drive.slip * chase; // in a drift it looks the way the car goes, and sees it from the side
     if (way < 0.02) doorAngle = round((free - PI / 2) / PI) * PI + PI / 2;
     // First round to the side window, then through it into the seat.
     const angle = mix(free, doorAngle, near_);
@@ -504,7 +504,8 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, map: HT
       windows.opacity = mix(0.72, 0.1, inside);
       windows.envMapIntensity = 1 - 0.85 * inside;
     }
-    const shown = drive.steer;
+    // In a drift the front wheels point where the car goes: against the bend.
+    const shown = grip !== null ? drive.steer : max(-LOCK, min(LOCK, mix(drive.steer, 0, min(1, abs(drive.slip) * 2)) + (drive.slip / TYRES) * LOCK));
     if (column) column.quaternion.copy(straight).multiply(twist.setFromAxisAngle(UP, shown));
     for (const { plate, rest, pulled } of paddles) plate.position.copy(rest).addScaledVector(UP, -0.009 * pulled); // the column's own y points away from the driver
     if (lever) {
@@ -516,7 +517,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, map: HT
     for (const tyre of tyres) tyre.rotation.y = (-shown / LOCK) * TYRES;
     rolls.forEach((roll, i) => roll.rotation.set(drive.roll, i < 2 ? (-shown / LOCK) * TYRES : 0, 0));
     const turns = engine.rpm(drive.rpm);
-    engine.drive(turns, drive.gas, pace, inside, state.mode);
+    engine.drive(turns, drive.gas, pace, inside, state.mode, min(1, abs(drive.slip) * 2) * min(1, pace / 10));
     music.volume(mix(0.5, 1, inside)); // outside, it is heard through the doors
     doors.forEach(({ hinge, side, angle, rest, up }, i) => {
       if (side) hinge.rotation.y = -side * angle;
@@ -601,7 +602,8 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, map: HT
     tilt.push -= tilt.push * settle(9);
     for (const paddle of paddles) paddle.pulled -= paddle.pulled * settle(9);
     if (chase < 0.001) chase = 0;
-    lean += (max(-0.5, min(0.5, drive.yaw * -0.4 * Math.sign(drive.v))) - lean) * settle(2.5);
+    // Not in a drift: it would hide how far the car is turned.
+    lean += ((drive.drift ? 0 : max(-0.5, min(0.5, drive.yaw * -0.4 * Math.sign(drive.v)))) - lean) * settle(drive.drift ? 5 : 2.5);
     uniforms.uBrake.value += (drive.brake - uniforms.uBrake.value) * settle(18);
     // Let go of the view and it swings back behind the car.
     if (chase > 0.3 && !held) {
