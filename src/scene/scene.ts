@@ -527,7 +527,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     rolls.forEach((roll, i) => roll.rotation.set(drive.roll, i < 2 ? (-shown / LOCK) * TYRES : 0, 0));
     const turns = engine.rpm(drive.rpm);
     engine.drive(turns, drive.gas, pace, inside, state.mode);
-    music.volume(mix(0.3, 0.9, inside)); // outside, it is heard through the doors
+    music.volume(mix(0.5, 1, inside)); // outside, it is heard through the doors
     doors.forEach(({ hinge, side, angle, rest, up }, i) => {
       if (side) hinge.rotation.y = -side * angle;
       else {
@@ -605,7 +605,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     gaze += ((state.near ? 1 : 0) - gaze) * settle(6);
     beam += ((state.lamps ? 1 : 0) - beam) * settle(14);
     if (waiting && engine.caught()) waiting();
-    if ((lastGas && !gas && drive.rpm > 4800) || (gear && drive.gear > gear && drive.rpm > 6500)) engine.crackle(lastGas && !gas ? 5 : 2);
+    if ((lastGas && !gas && drive.rpm > 4800) || (gear && drive.gear > gear && drive.rpm > 6500)) engine.crackle(lastGas && !gas ? 5 : 2, ease(0.5, 1, way));
     lastGas = gas;
     chase += ((moving ? 1 : 0) - chase) * settle(moving ? 1.1 : 1.6);
     // The view turns round for reverse, stays while the car stands, and comes back once it goes forward or into P.

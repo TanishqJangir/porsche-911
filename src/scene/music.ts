@@ -52,24 +52,27 @@ const TUNES: Tune[] = [
 
 const BARS = 32,
   TAIL = 3; // seconds in which the last echo of a bar dies away
-// Bar by bar, laid over each other: a synthesizer that is given the whole song at once takes half a minute.
+// Bar by bar, all at the same time, laid over each other: a synthesizer that is given the whole song at once takes half a minute.
 async function perform(tune: Tune) {
   const long = (60 / tune.bpm) * 4;
   const song = [0, 1].map(() => new Float32Array(Math.ceil(RATE * (long * BARS + TAIL))));
-  const done = new Map<string, AudioBuffer>();
-  for (let i = 0; i < BARS; i++) {
+  const done = new Map<string, Promise<AudioBuffer>>();
+  const bars = Array.from({ length: BARS }, (_, i) => {
     // It builds up, lets go before the last eight bars, and comes back.
     const rest = i >= 20 && i < 24;
     const parts = { bass: i >= 4 && !rest, drums: i >= 8 && !rest, melody: (i >= 12 && i < 20) || i >= 24 };
     const key = JSON.stringify([i % 4, parts]);
-    const bar = done.get(key) ?? (await performBar(tune, i % 4, parts));
+    const bar = done.get(key) ?? performBar(tune, i % 4, parts);
     done.set(key, bar);
+    return bar;
+  });
+  (await Promise.all(bars)).forEach((bar, i) => {
     const from = Math.round(i * long * RATE);
     song.forEach((side, k) => {
       const more = bar.getChannelData(k);
       for (let j = 0; j < more.length && from + j < side.length; j++) side[from + j] += more[j];
     });
-  }
+  });
   return wav(song);
 }
 
@@ -78,7 +81,7 @@ function performBar(tune: Tune, i: number, { bass, drums, melody }: { bass: bool
     bar = beat * 4;
   const context = new OfflineAudioContext(2, Math.ceil(RATE * (bar + TAIL)), RATE);
   const out = context.createGain();
-  out.gain.value = 0.55;
+  out.gain.value = 0.95;
   out.connect(context.destination);
   // An echo from left to right, for all that is not a drum or the bass.
   const echo = context.createGain();

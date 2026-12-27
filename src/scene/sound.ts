@@ -272,14 +272,14 @@ export function makeEngine() {
       blend.gain.setTargetAtTime(0, at.currentTime, 0.05);
       play(on ? start : stop, on);
     },
-    // Once a frame. A sportier mode opens the exhaust; from the driver's seat it is duller.
+    // Once a frame. A sportier mode opens the exhaust; from the driver's seat it is duller and much quieter, so that the music can be heard.
     drive(asked: number, gas: number, speed: number, inside: number, mode: number) {
       if (!context) return;
       const now = context.currentTime,
         fast = speed / TOP;
-      tone.frequency.setTargetAtTime((6500 - 3900 * inside) * (1 + mode * 0.4) * (0.55 + 0.45 * max(gas, 1 - fast * 3)), now, 0.08);
-      volume.gain.setTargetAtTime((0.32 + 0.26 * inside) * (1 + mode * 0.18) * (rolling ? 0.62 + 0.38 * gas : 1), now, 0.06);
-      wind.gain.setTargetAtTime(fast * fast * (0.5 - 0.2 * inside) + min(1, speed / 8) * 0.03, now, 0.15);
+      tone.frequency.setTargetAtTime((6500 - 4900 * inside) * (1 + mode * 0.4) * (0.55 + 0.45 * max(gas, 1 - fast * 3)), now, 0.08);
+      volume.gain.setTargetAtTime((0.32 - 0.26 * inside) * (1 + mode * 0.18) * (rolling ? 0.62 + 0.38 * gas : 1), now, 0.06);
+      wind.gain.setTargetAtTime(fast * fast * (0.5 - 0.42 * inside) + min(1, speed / 8) * (0.03 - 0.022 * inside), now, 0.15);
       if (!running) return;
       if (!rolling && steady.length === STEADY.length && steady.every(Boolean) && age() > CATCH + 0.55 && asked > IDLE * 1.15) {
         rolling = true;
@@ -296,9 +296,9 @@ export function makeEngine() {
       });
     },
     // Unburnt fuel going off in the exhaust: on a gear change, and when the foot comes up.
-    crackle(count: number) {
+    crackle(count: number, inside: number) {
       if (!context) return;
-      for (let i = 0; i < count; i++) click(260 + Math.random() * 500, 0.05, 0.9 + Math.random() * 0.8, i * 0.055 + Math.random() * 0.04);
+      for (let i = 0; i < count; i++) click(260 + Math.random() * 500, 0.05, (0.9 + Math.random() * 0.8) * (1 - 0.85 * inside), i * 0.055 + Math.random() * 0.04);
     },
     horn() {
       if (!open()) return;
