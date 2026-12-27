@@ -102,8 +102,9 @@ export function makeWorld(uniforms: Uniforms) {
   const middle = new Float32Array(PIECES * 3);
   // The place `n` metres left of the middle of the road, `ahead` metres from the car.
   const spot = { x: 0, z: 0, turn: 0 };
+  let from = BEHIND; // where the laid road begins, in metres from the car
   function find(ahead: number, n: number) {
-    const f = max(0, min(PIECES - 1.001, (ahead - BEHIND) / PIECE)),
+    const f = max(0, min(PIECES - 1.001, (ahead - from) / PIECE)),
       i = floor(f),
       k = f - i,
       a = i * 3;
@@ -120,6 +121,7 @@ export function makeWorld(uniforms: Uniforms) {
     UP = new THREE.Vector3(0, 1, 0);
   function fillUp(mesh: THREE.InstancedMesh, every: number, back: number, ahead: number, s: number, set: (i: number, away: number) => void) {
     mesh.count = 0;
+    if (from !== BEHIND) [back, ahead] = [ahead, back];
     for (let i = Math.ceil((s - back) / every); i * every < s + ahead && mesh.count < mesh.instanceMatrix.count; i++) set(i, i * every - s);
     mesh.instanceMatrix.needsUpdate = true;
   }
@@ -133,10 +135,12 @@ export function makeWorld(uniforms: Uniforms) {
     road,
     // Where the nearest street lamp is, in metres ahead of the car.
     nearestLamp: (s: number) => round(s / LAMP_EVERY) * LAMP_EVERY - s,
-    lay(car: Car, camera: THREE.Vector3) {
-      look(car, BEHIND, PIECE, PIECES, middle);
+    // Most of the road lies where the camera looks: ahead of the car, or behind it.
+    lay(car: Car, camera: THREE.Vector3, backwards: boolean) {
+      from = backwards ? -BEHIND - (PIECES - 1) * PIECE : BEHIND;
+      look(car, from, PIECE, PIECES, middle);
       for (let i = 0; i < PIECES; i++) {
-        const s = car.s + BEHIND + i * PIECE,
+        const s = car.s + from + i * PIECE,
           half = width(s),
           x = middle[i * 3],
           z = middle[i * 3 + 1],

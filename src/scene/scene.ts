@@ -18,6 +18,7 @@ const SIZE = 5062756; // its bytes, for the loading bar
 const { sin, cos, tan, exp, min, max, sqrt, abs, hypot, atan2, round, PI } = Math;
 const MIDDLE = -0.3; // halfway between the bumpers, on z
 const SEAT = [0.31, 0.91, -0.38]; // the driver's eyes
+const TAIL = [0, 0.86, -2.62]; // the reversing camera: from the seat, the roll cage hides the road behind
 const WIDE = 1.1; // how far a door opens, in radians
 
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -102,6 +103,8 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     sayFor: ReturnType<typeof setTimeout> | undefined;
   let drive = makeCar(),
     chase = 0, // from circling the standing car (0) to following it (1)
+    reversing = false, // the last way it went was backwards
+    around = 0, // the view: over the nose (0) or over the tail (1)
     lean = 0, // the camera swings out in a bend
     told = 0, // when the page last heard news
     lastGas = 0;
@@ -411,7 +414,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     const near_ = ease(0, 0.6, way),
       inside = ease(0.5, 1, way);
     // From the nose, past the side, to the tail and back.
-    const free = mix(PI / 2 - 0.98 * cos(orbit * 0.075), PI, chase) + turn + yaw + lean;
+    const free = mix(PI / 2 - 0.98 * cos(orbit * 0.075), PI * (1 - around), chase) + turn + yaw + lean;
     if (way < 0.02) doorAngle = round((free - PI / 2) / PI) * PI + PI / 2;
     // First round to the side window, then through it into the seat.
     const angle = mix(free, doorAngle, near_);
@@ -421,9 +424,11 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     const height = mix(max(0.35, mix(0.8 + 0.25 * sin(orbit * 0.11), 1.75, chase) + lift), 0.93, near_);
     // Headings: 0 looks over the car's nose.
     const ahead = round((PI - doorAngle) / (2 * PI)) * 2 * PI;
-    const heading = mix(PI - angle, ahead + lookYaw, inside);
-    const pitch = mix(atan2(mix(1.02, 0.93, near_) - height, far), lookPitch - 0.14, inside);
-    camera.position.set(mix(-sin(angle) * far, SEAT[0], inside), mix(height, SEAT[1], inside), mix(MIDDLE + cos(angle) * far, SEAT[2], inside));
+    const tail = around > 0.5,
+      seatAt = tail ? TAIL : SEAT;
+    const heading = mix(PI - angle, ahead + lookYaw + (tail ? PI : 0), inside);
+    const pitch = mix(atan2(mix(1.02, 0.93, near_) - height, far), lookPitch - (tail ? 0.24 : 0.14), inside);
+    camera.position.set(mix(-sin(angle) * far, seatAt[0], inside), mix(height, seatAt[1], inside), mix(MIDDLE + cos(angle) * far, seatAt[2], inside));
     // The engine is felt in the seat.
     const shake = calm.matches ? 0 : inside * min(1, drive.rpm / 3500) * 0.0011 + (pace / TOP) * 0.0012;
     camera.position.x += shake * sin(time * 97);
@@ -476,7 +481,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     uniforms.uHeading.value = drive.heading;
     uniforms.uDrive.value = chase;
     rush.value = calm.matches ? 0 : (pace / TOP) ** 1.5 * (1 - 0.7 * inside);
-    world.lay(drive, camera.position);
+    world.lay(drive, camera.position, tail);
 
     mirrorCamera.copy(camera);
     mirrorCamera.position.y *= -1;
@@ -518,6 +523,10 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     if ((lastGas && !gas && drive.rpm > 4800) || (gear && drive.gear > gear && drive.rpm > 6500)) engine.crackle(lastGas && !gas ? 5 : 2);
     lastGas = gas;
     chase += ((moving ? 1 : 0) - chase) * settle(moving ? 1.1 : 1.6);
+    // The view turns round for reverse, stays while the car stands, and comes back once it goes forward or into P.
+    if (drive.gear < 0) reversing = true;
+    else if (drive.v > 0.3 || !drive.gear) reversing = false;
+    around += ((reversing ? 1 : 0) - around) * (calm.matches ? 1 : settle(5));
     const at = leans();
     tilt.x += (at.x - tilt.x) * settle(16);
     tilt.z += (at.z - tilt.z) * settle(16);
@@ -857,7 +866,8 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
       drive = makeCar();
       say = "";
       turnKey(false);
-      chase = lean = yaw = lift = 0;
+      chase = around = lean = yaw = lift = 0;
+      reversing = false;
       since = 0; // the picture comes up from black again
       draw();
     },

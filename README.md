@@ -14,7 +14,7 @@ npm run build
 | | |
 | --- | --- |
 | W or ↑ | Accelerate (starts the engine and shuts the doors) |
-| S or ↓ | Brake. Held on once the car stands: reverse |
+| S or ↓ | Brake. Held on once the car stands: reverse, and the view turns to the back until it goes forward again |
 | Space | Brake only |
 | P | Park |
 | D | Drive (while in P; after that it steers) |
