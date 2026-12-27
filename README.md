@@ -14,12 +14,12 @@ npm run build
 | | |
 | --- | --- |
 | W or ↑ | Accelerate (starts the engine and shuts the doors) |
-| S, ↓ or space | Brake |
-| F and C | Gear up and gear down. Outside D: the lever one notch back, or forward (P, R, N, D) |
-| R | Push the lever forward, also out of D |
-| M | Tip the lever over to manual, or back. There, pulling it is a gear up and pushing it a gear down |
-| , and . | Left paddle (gear down) and right paddle (gear up) |
+| S or ↓ | Brake. Held on once the car stands: reverse |
+| Space | Brake only |
 | P | Park |
+| D | Drive (while in P; after that it steers) |
+| M | Manual on or off |
+| F and C, or . and , | Gear up and gear down |
 | A and D, or ← and → | Steer |
 | E | Engine on or off |
 | H | Horn |
@@ -27,7 +27,7 @@ npm run build
 | Drag | Look around; on the steering wheel, turn it |
 | Scroll | Sit down, or step out |
 
-To drive off: start the engine, hold the brake, pull the lever back to D, let go of the brake. The gearbox works like Porsche's PDK. It leaves P and N only with a foot on the brake, takes R and P only when the car stands, creeps in D, holds the gear at the limiter in M, and refuses a gear that would over-rev the engine. A paddle pulled in D takes over for six seconds.
+To drive off: press D (it starts the engine too), then W. The gearbox is modelled on Porsche's PDK: P goes in only when the car stands, M holds the gear at the limiter, and a gear that would over-rev the engine is refused. A gear changed by hand in D stays for six seconds. Simpler than the real one: no N, no brake needed to leave P, no creeping, and S finds reverse by itself.
 
 The gear lever can be dragged, and the paddles, the doors, the start button and the switches in the cabin are clicked on the car itself. Touch screens get pedals.
 

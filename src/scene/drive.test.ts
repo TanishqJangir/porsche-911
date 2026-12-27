@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { LAP, LOCK, TOP, bend, change, look, makeCar, select, shown, step, tip, width, type Input, type Lever } from "./drive.ts";
+import { LAP, LOCK, TOP, bend, change, look, makeCar, select, shown, step, tip, width, type Input } from "./drive.ts";
 
 const run = (car: ReturnType<typeof makeCar>, input: Input, seconds: number, on = true) => {
   for (let t = 0; t < seconds; t += 1 / 60) step(car, input, on, 1 / 60);
 };
 
-const inGear = (lever: Lever = "D") => {
+const inGear = () => {
   const car = makeCar();
-  assert.equal(select(car, lever, true, true), "");
+  assert.equal(select(car, "D", true), "");
   return car;
 };
 
@@ -85,48 +85,58 @@ test("a frame that takes no time changes nothing", () => {
 const go = { gas: 1, brake: 0, steer: null },
   coast = { gas: 0, brake: 0, steer: null };
 
-test("the lever leaves P and N only with the engine on and a foot on the brake", () => {
+const back = { gas: 0, brake: 0, back: 1, steer: null };
+
+test("P holds the car, and D needs the engine", () => {
   const car = makeCar();
-  assert.match(select(car, "D", true, false), /engine/);
-  assert.match(select(car, "D", false, true), /brake/);
+  assert.match(select(car, "D", false), /engine/);
   run(car, go, 2);
   assert.equal(car.v, 0);
   assert.ok(car.rpm > 6000, "it revs in P");
-  assert.equal(select(car, "N", true, true), "");
-  assert.match(select(car, "R", false, true), /brake/);
-  assert.equal(select(car, "D", true, true), "");
+  run(car, back, 2);
+  assert.equal(car.v, 0);
+  assert.equal(select(car, "D", true), "");
   assert.equal(shown(car), "D1");
+  run(car, coast, 5);
+  assert.equal(car.v, 0, "it does not creep");
 });
 
-test("in D it creeps, in R it goes backwards, and neither P nor R goes in while it rolls", () => {
+test("S brakes, and reverses only when it is held after the stop", () => {
   const car = inGear();
-  run(car, coast, 5);
-  assert.ok(car.v > 0.8 && car.v < 1.7, `creeps at ${car.v}`);
-  assert.match(select(car, "P", true, true), /Stop/);
-  assert.match(select(car, "R", true, true), /Stop/);
-  run(car, { ...coast, brake: 1 }, 1);
-  assert.equal(car.v, 0);
-  assert.equal(select(car, "R", true, true), "");
   run(car, go, 3);
-  assert.ok(car.v < -5 && car.v > -22 && Object.values(car).every((x) => typeof x !== "number" || Number.isFinite(x)));
-  assert.match(select(car, "D", true, true), /Stop/);
-  run(car, { ...coast, brake: 1 }, 3);
-  assert.equal(select(car, "P", true, true), "");
+  assert.match(select(car, "P", true), /Stop/);
+  while (car.v > 0) {
+    step(car, back, true, 1 / 60);
+    assert.ok(car.v >= 0);
+  }
+  run(car, coast, 3);
+  assert.equal(car.v, 0, "let go at 0, it stays");
+  run(car, back, 3);
+  assert.equal(shown(car), "R");
+  assert.ok(car.v < -5 && car.v > -22 && car.brake < 1);
+  assert.match(change(car, 1), /revers/);
+  run(car, go, 0.2);
+  assert.ok(car.v < 0 && car.brake === 1, "W brakes while it rolls back");
+  run(car, go, 3);
+  assert.ok(car.v > 5 && shown(car)[0] === "D");
+  run(car, { ...coast, brake: 1 }, 6);
+  assert.equal(car.v, 0, "the space bar never reverses");
+  assert.equal(select(car, "P", true), "");
 });
 
 test("backing up a whole lap stays on the road", () => {
   for (const steer of [null, -1, 1]) {
-    const car = inGear("R");
+    const car = inGear();
     for (let t = 0; t < 180; t += 1 / 60) {
-      step(car, { gas: 1, brake: 0, steer }, true, 1 / 60);
+      step(car, { ...back, steer }, true, 1 / 60);
       assert.ok(Math.abs(car.n) < width(car.s) + 1 && Math.abs(car.psi) < 1.6, `n ${car.n}, psi ${car.psi}`);
     }
   }
 });
 
 test("M holds the gear at the limiter, and refuses a gear that would over-rev", () => {
-  const car = inGear();
-  tip(car, true);
+  const car = makeCar();
+  assert.equal(tip(car, true, true), ""); // straight from P
   run(car, go, 6);
   assert.equal(shown(car), "M1");
   assert.ok(car.v < 21.5 && car.rpm > 8000 && car.rpm <= 9000);

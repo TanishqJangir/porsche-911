@@ -52,7 +52,7 @@ export function makeKnob() {
       c.fillStyle = "#07080a";
       c.fillRect(0, 0, 256, 256);
       c.textAlign = "center";
-      ["P", "R", "N", "D"].forEach((name, i) => text(name, 158, 50 + i * 52, 50));
+      ["P", "R", "D"].forEach((name, i) => text(name, 158, 58 + i * 74, 56));
       text("M", 88, 206, 50);
       text("−", 88, 160, 40, "#ff4a44");
       text("+", 88, 246, 40, "#ff4a44");

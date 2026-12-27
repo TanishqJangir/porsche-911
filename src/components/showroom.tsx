@@ -2,13 +2,13 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { News, Pedal, Scene } from "@/scene/scene";
-import { GATE, REDLINE } from "@/scene/drive";
+import { REDLINE } from "@/scene/drive";
 import { PAINTS } from "@/scene/paints";
 
 const PEDALS: { pedal: Pedal; name: string; sign: string }[] = [
   { pedal: "left", name: "Steer left", sign: "Left" },
   { pedal: "right", name: "Steer right", sign: "Right" },
-  { pedal: "brake", name: "Brake", sign: "Brake" },
+  { pedal: "back", name: "Brake, then reverse", sign: "Brake / R" },
   { pedal: "gas", name: "Accelerate", sign: "Go" },
 ];
 
@@ -153,7 +153,7 @@ export function Showroom() {
               <Button
                 main
                 onClick={() => {
-                  carRef.current?.turnKey(true);
+                  carRef.current?.choose("D");
                   setWheel(true);
                 }}
               >
@@ -183,12 +183,12 @@ export function Showroom() {
               <div className={`h-full origin-left transition-transform duration-100 ${news.rpm > 8400 ? "bg-red-500" : "bg-white"}`} style={{ transform: `scaleX(${news.rpm / REDLINE})` }} />
             </div>
             <div role="group" aria-label="Gearbox" className="flex flex-wrap items-center gap-1">
-              {GATE.map((lever) => (
-                <Gear key={lever} aria-label={`Lever to ${lever}`} aria-pressed={news.lever === lever && !news.manual} onClick={() => carRef.current?.choose(lever)}>
+              {(["P", "D"] as const).map((lever) => (
+                <Gear key={lever} aria-label={lever === "P" ? "Park" : "Drive"} aria-pressed={news.lever === lever && !news.manual} onClick={() => carRef.current?.choose(lever)}>
                   {lever}
                 </Gear>
               ))}
-              <Gear aria-label="Shift by hand" aria-pressed={news.manual} onClick={() => carRef.current?.hand(!news.manual)}>
+              <Gear aria-label="Manual" aria-pressed={news.manual} onClick={() => carRef.current?.hand(!news.manual)}>
                 M
               </Gear>
               <span className="w-2" />
@@ -200,10 +200,10 @@ export function Showroom() {
               </Gear>
             </div>
             <p role="status" className="min-h-5 text-sm font-medium text-amber-300">
-              {news.say || (news.on && news.lever === "P" ? "Hold the brake and pull the lever back to D" : "")}
+              {news.say || (news.on && news.lever === "P" ? "Press D to drive" : "")}
             </p>
             <p className="max-w-md text-sm leading-relaxed text-white/85 pointer-coarse:hidden">
-              W to go, S or space to brake, A and D to steer. F is a gear up and C a gear down; from P, F brings the lever to D. M is manual, V changes the view.
+              P is park, D is drive, M is manual, V changes the view. W to go, A and D to steer, F gear up, C gear down. S brakes; keep it held at 0 to reverse.
             </p>
             <div className="hidden w-full justify-between gap-2 pointer-coarse:flex">
               {[PEDALS.slice(0, 2), PEDALS.slice(2)].map((pair) => (

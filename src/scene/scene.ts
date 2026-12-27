@@ -4,7 +4,7 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import { makeEnvironment, numberTexture } from "./backdrop";
 import { makeDash, makeKnob, MODES, START, type State } from "./dash";
-import { bend, change, GATE, grip as hold, LOCK, makeCar, park, select, shown, step as advance, tip, TOP, TYRES, type Lever } from "./drive";
+import { bend, change, grip as hold, LOCK, makeCar, park, select, shown, step as advance, tip, TOP, TYRES, type Lever } from "./drive";
 import { dress } from "./materials";
 import { PAINTS } from "./paints";
 import { COVER, FINISH, makeUniforms, NUMBER, PLACE, SKY } from "./shaders";
@@ -26,7 +26,7 @@ const ease = (from: number, to: number, x: number) => {
   return t * t * (3 - 2 * t);
 };
 
-export type Pedal = "gas" | "brake" | "left" | "right";
+export type Pedal = "gas" | "back" | "brake" | "left" | "right";
 // What the page around the scene wants to know.
 export type News = { on: boolean; seat: boolean; driving: boolean; speed: number; rpm: number; gear: string; lever: Lever; manual: boolean; say: string };
 type Hooks = { loading: (part: number) => void; news: (news: News) => void };
@@ -278,6 +278,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
   function turnKey(on: boolean) {
     if (on === state.on) return;
     state.on = on;
+    if (!on) waiting = null;
     engine.turnKey(on);
     dash.redraw();
     for (const each of all) label(each);
@@ -285,8 +286,8 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     awake = on ? 1 : 0.35;
     setTimeout(draw, 5000); // the needle has settled by then
   }
-  // One key for a gear up and one for down. Outside D they move the lever, so that the same key gets us there.
-  const gear = (by: 1 | -1) => (drive.lever === "D" && !drive.manual ? pull(by) : nudge(by));
+  // One key for a gear up and one for down.
+  const gear = (by: 1 | -1) => (drive.manual ? nudge(by) : pull(by));
   // The foot on a pedal. The first touch of the accelerator also starts the engine and shuts the doors.
   function press(pedal: Pedal, down: boolean) {
     if (!ready || pedals.has(pedal) === down) return;
@@ -295,7 +296,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     if (pedal === "gas") {
       turnKey(true);
       shut();
-      if (drive.lever === "P") speak("In P. Hold the brake and pull the lever back to D");
+      if (drive.lever === "P") speak("In P. Press D to drive");
     }
     if (calm.matches && !raf) play();
   }
@@ -334,8 +335,23 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     if (calm.matches && !raf) play();
     return !no;
   }
-  const choose = (to: Lever) => ready && heard(select(drive, to, pedals.has("brake"), engine.caught()));
-  const hand = (manual: boolean) => ready && heard(tip(drive, manual));
+  // D and M start the engine if need be, and go in as soon as it runs.
+  let waiting: (() => void) | null = null;
+  function running(then: () => void) {
+    if (engine.caught()) return true;
+    turnKey(true);
+    waiting = then;
+    if (calm.matches && !raf) play();
+    return false;
+  }
+  function choose(to: Lever): boolean {
+    waiting = null;
+    return ready && (to === "P" || running(() => choose(to))) && heard(select(drive, to, engine.caught()));
+  }
+  function hand(manual: boolean): boolean {
+    waiting = null;
+    return ready && running(() => hand(manual)) && heard(tip(drive, manual, engine.caught()));
+  }
   // The lever by one notch: 1 is back, towards the driver. In M it springs back, and back is a gear up, as in the real one.
   function nudge(by: 1 | -1) {
     if (!ready) return false;
@@ -343,8 +359,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
       tilt.push = by;
       return heard(change(drive, by));
     }
-    const to = GATE[GATE.indexOf(drive.lever) + by];
-    return !!to && choose(to);
+    return choose(by > 0 ? "D" : "P");
   }
   // A paddle: 1 is the right one, a gear up.
   function pull(by: 1 | -1) {
@@ -388,8 +403,8 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     return { angle: atan2(x, z), out: hypot(x, z) };
   }
 
-  // P is furthest forward and D furthest back; M lies to the left of D.
-  const leans = () => ({ x: drive.manual ? 0.2 : 0, z: [0.24, 0.08, -0.08, -0.24][GATE.indexOf(drive.lever)] });
+  // P is furthest forward and D furthest back, with R between them; M lies to the left of D.
+  const leans = () => ({ x: drive.manual && drive.gear > 0 ? 0.2 : 0, z: drive.lever === "P" ? 0.24 : drive.gear < 0 ? 0 : -0.24 });
   function place() {
     const wide = camera.aspect,
       pace = abs(drive.v);
@@ -440,7 +455,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     for (const tyre of tyres) tyre.rotation.y = (-shown / LOCK) * TYRES;
     rolls.forEach((roll, i) => roll.rotation.set(drive.roll, i < 2 ? (-shown / LOCK) * TYRES : 0, 0));
     const turns = engine.rpm(drive.rpm);
-    engine.drive(turns, pedals.has("gas") ? 1 : 0, pace, inside, state.mode);
+    engine.drive(turns, drive.gas, pace, inside, state.mode);
     for (const { hinge, side, angle } of doors) hinge.rotation.y = -side * angle;
     if (calm.matches) blink = state.hazard;
     if (blinkers) blinkers.emissiveIntensity = blink ? 7 : 0;
@@ -494,11 +509,12 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     near += ((over ? 1 : 0) - near) * settle(over ? 7 : 2);
     const moving = abs(drive.v) > 1.5,
       standing = abs(drive.v) < 0.3;
-    const gas = pedals.has("gas") ? 1 : 0,
-      side = (pedals.has("right") ? 1 : 0) - (pedals.has("left") ? 1 : 0);
+    const side = (pedals.has("right") ? 1 : 0) - (pedals.has("left") ? 1 : 0);
     const gear = drive.gear;
     const wheel = grip !== null ? max(-1, min(1, steerGoal / hold(drive.v))) : side || null;
-    advance(drive, { gas, brake: pedals.has("brake") ? 1 : 0, steer: wheel, hand: grip !== null }, engine.caught(), step);
+    advance(drive, { gas: pedals.has("gas") ? 1 : 0, back: pedals.has("back") ? 1 : 0, brake: pedals.has("brake") ? 1 : 0, steer: wheel, hand: grip !== null }, engine.caught(), step);
+    const { gas } = drive;
+    if (waiting && engine.caught()) waiting();
     if ((lastGas && !gas && drive.rpm > 4800) || (gear && drive.gear > gear && drive.rpm > 6500)) engine.crackle(lastGas && !gas ? 5 : 2);
     lastGas = gas;
     chase += ((moving ? 1 : 0) - chase) * settle(moving ? 1.1 : 1.6);
@@ -509,7 +525,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     for (const paddle of paddles) paddle.pulled -= paddle.pulled * settle(9);
     if (chase < 0.001) chase = 0;
     lean += (drive.psi * 0.7 - bend(drive.s) * drive.v * 0.35 - lean) * settle(2.5);
-    uniforms.uBrake.value += ((pedals.has("brake") ? 1 : 0) - uniforms.uBrake.value) * settle(18);
+    uniforms.uBrake.value += (drive.brake - uniforms.uBrake.value) * settle(18);
     // Let go of the view and it swings back behind the car.
     if (chase > 0.3 && !held) {
       yaw += (round(yaw / (2 * PI)) * 2 * PI - yaw) * settle(1.1) * chase;
@@ -571,7 +587,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     renderer.setRenderTarget(null);
     renderer.render(flat, camera);
   }
-  const busy = () => drive.v !== 0 || (state.on && drive.gear !== 0) || pedals.size > 0 || grip !== null || chase > 0.01;
+  const busy = () => drive.v !== 0 || !!waiting || pedals.size > 0 || grip !== null || chase > 0.01;
   function loop(now: number) {
     raf = requestAnimationFrame(loop);
     const step = last ? min(0.1, (now - last) / 1000) : 0;
@@ -754,7 +770,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
   );
   // The keyboard. Nothing happens while someone types, or uses a key together with Ctrl and the like.
   const keys = new Set<Pedal>();
-  const KEYS: Record<string, Pedal> = { KeyW: "gas", ArrowUp: "gas", KeyS: "brake", ArrowDown: "brake", Space: "brake", KeyA: "left", ArrowLeft: "left", KeyD: "right", ArrowRight: "right" };
+  const KEYS: Record<string, Pedal> = { KeyW: "gas", ArrowUp: "gas", KeyS: "back", ArrowDown: "back", Space: "brake", KeyA: "left", ArrowLeft: "left", KeyD: "right", ArrowRight: "right" };
   const typing = (event: KeyboardEvent) => event.ctrlKey || event.metaKey || event.altKey || !!(event.target as Element | null)?.closest?.("input, textarea, select, [contenteditable]");
   window.addEventListener(
     "keydown",
@@ -763,13 +779,15 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
       if (typing(event) || (event.code === "Space" && (event.target as Element).closest?.("button, a"))) return;
       if (pedal) {
         event.preventDefault();
+        // In P there is nothing to steer: there, D is the gear.
+        if (event.code === "KeyD" && !event.repeat && drive.lever === "P") return void choose("D");
+        if (event.repeat && !keys.has(pedal)) return;
         keys.add(pedal);
         press(pedal, true);
       } else if (event.repeat || !ready) return;
       else if (event.code === "KeyH") engine.horn();
       else if (event.code === "KeyE") turnKey(!state.on);
       else if (event.code === "KeyV") approach(wayGoal > 0.5 ? -1 : 1);
-      else if (event.code === "KeyR") nudge(-1);
       else if (event.code === "KeyF") gear(1);
       else if (event.code === "KeyC") gear(-1);
       else if (event.code === "KeyM") hand(!drive.manual);
@@ -820,7 +838,6 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
 
   return {
     press,
-    turnKey,
     choose,
     hand,
     pull,

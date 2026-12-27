@@ -37,9 +37,9 @@ export function bend(s: number) {
 // Half the width of the tarmac at s.
 export const width = (s: number) => 7 + 45 * smooth(100, 38, abs(lap(s) - SQUARE));
 
-export type Input = { gas: number; brake: number; steer: number | null; hand?: boolean }; // steer from -1 (left) to 1, null: hands off; hand: held with the mouse
-export type Lever = "P" | "R" | "N" | "D";
-export const GATE: Lever[] = ["P", "R", "N", "D"]; // from front to back
+// back: brakes, and once the car stands it drives backwards. brake: only ever brakes.
+export type Input = { gas: number; brake: number; back?: number; steer: number | null; hand?: boolean }; // steer from -1 (left) to 1, null: hands off; hand: held with the mouse
+export type Lever = "P" | "D";
 export type Car = ReturnType<typeof makeCar>;
 export function makeCar() {
   return {
@@ -58,36 +58,43 @@ export function makeCar() {
     roll: 0, // how far the wheels have turned
     shift: 0, // seconds left of a gear change
     cut: 0, // seconds left without fuel: the rev limiter
+    rest: 0, // seconds it has stood with the foot still on the brake: then it goes into reverse
+    gas: 0, // what the engine and the brakes get: in reverse the pedals swap
+    brake: 0,
   };
 }
 
 const standing = (car: Car) => abs(car.v) < 0.3;
-// What the instruments say: P, R, N, D3 or M3.
-export const shown = (car: Car) => (car.lever === "D" ? `${car.manual || car.hold > 0 ? "M" : "D"}${max(car.gear, 1)}` : car.lever);
+// What the instruments say: P, R, D3 or M3.
+export const shown = (car: Car) => (car.lever === "P" ? "P" : car.gear < 0 ? "R" : `${car.manual || car.hold > 0 ? "M" : "D"}${car.gear}`);
 
 export const park = (car: Car) => void Object.assign(car, { lever: "P", manual: false, gear: 0, hold: 0, v: 0 });
 // The lever and the paddles. Each gives back why the gearbox refuses, or "" when it did what was asked.
-export function select(car: Car, to: Lever, brake: boolean, on: boolean) {
-  if (to === car.lever) return "";
-  if (!on && (to !== "N" || car.lever === "P")) return "Start the engine first";
-  if ((to === "P" || to === "R") && !standing(car)) return `Stop the car before ${to}`;
-  if (to === "D" && car.v < -0.3) return "Stop the car before D";
-  if (!brake && standing(car) && (car.lever === "P" || (car.lever === "N" && to !== "P"))) return `Hold the brake to leave ${car.lever}`;
-  car.lever = to;
-  car.manual = false;
-  car.hold = 0;
-  car.gear = to === "R" ? -1 : to === "D" ? 1 : 0;
-  while (car.gear > 0 && car.gear < GEARS.length && turning(car.v, car.gear) > 6000) car.gear++;
+export function select(car: Car, to: Lever, on: boolean) {
+  if (to === car.lever) {
+    car.manual = false;
+    car.hold = 0;
+    return "";
+  }
+  if (to === "P") {
+    if (!standing(car)) return "Stop the car before P";
+    park(car);
+    return "";
+  }
+  if (!on) return "Start the engine first";
+  car.lever = "D";
+  car.gear = 1;
+  car.rest = 0;
   return "";
 }
-export function tip(car: Car, manual: boolean) {
-  if (car.lever !== "D") return "Pull the lever back to D first";
-  car.manual = manual;
-  car.hold = 0;
-  return "";
+export function tip(car: Car, manual: boolean, on: boolean) {
+  const no = select(car, "D", on);
+  if (!no) car.manual = manual;
+  return no;
 }
 export function change(car: Car, by: 1 | -1) {
-  if (car.lever !== "D") return "Pull the lever back to D first";
+  if (car.lever === "P") return "Put it in D first";
+  if (car.gear < 0) return "Stop reversing first";
   const to = car.gear + by;
   if (to < 1) return "Already in first";
   if (to > GEARS.length) return "Already in seventh";
@@ -104,13 +111,24 @@ export const grip = (v: number) => min(LOCK, (atan((WHEELBASE * 9.5) / max(v * v
 
 export function step(car: Car, input: Input, on: boolean, dt: number) {
   if (!dt) return; // the first frame takes no time
-  const gas = on ? input.gas : 0;
   // Switched off, it goes into P as soon as it stands.
   if (!on && standing(car)) park(car);
+  const { back = 0 } = input;
+  if (car.lever === "D" && standing(car)) {
+    // A short wait, so that braking to a stop does not end in rolling back.
+    car.rest = back && !input.gas && !input.brake ? car.rest + dt : 0;
+    if (car.rest > 0.3) car.gear = -1;
+    else if (!back) car.gear = 1;
+  }
+  const reverse = car.gear < 0 && on;
+  const gas = on ? (reverse ? back : input.gas) : 0,
+    brake = max(input.brake, reverse ? input.gas : back);
+  car.gas = gas;
+  car.brake = brake;
   const before = car.v,
     pace = abs(car.v);
   // Both pedals at once: the car stays put and the engine screams.
-  const revving = standing(car) && input.brake > 0 && gas > 0;
+  const revving = standing(car) && brake > 0 && gas > 0;
 
   if (car.shift > 0) car.shift -= dt;
   if (car.cut > 0) car.cut -= dt;
@@ -120,13 +138,11 @@ export function step(car: Car, input: Input, on: boolean, dt: number) {
   if (gas && turns >= REDLINE) car.cut = 0.06;
   let thrust = 0;
   if (on && car.gear && !revving && car.shift <= 0 && car.cut <= 0) {
-    if (gas) {
-      // Pulling away, the clutch slips and lets the engine turn faster than the wheels.
-      const engine = (PULL * torque(max(turns, abs(car.gear) === 1 ? 4000 : 0))) / GEARS[max(car.gear, 1) - 1];
-      thrust = gas * min(engine, 11 * min(1, 0.7 + pace * 0.0375));
-    } else if (!input.brake) thrust = max(0, 1.2 * (1 - pace / 1.7)); // it creeps
+    // Pulling away, the clutch slips and lets the engine turn faster than the wheels.
+    const engine = (PULL * torque(max(turns, abs(car.gear) === 1 ? 4000 : 0))) / GEARS[max(car.gear, 1) - 1];
+    thrust = gas * min(engine, 11 * min(1, 0.7 + pace * 0.0375));
   }
-  const slow = input.brake * 15 + 0.25 + DRAG * pace * pace + (car.gear && !gas ? ((35 / GEARS[max(car.gear, 1) - 1]) * turns) / REDLINE : 0);
+  const slow = brake * 15 + 0.25 + DRAG * pace * pace + (car.gear && !gas ? ((35 / GEARS[max(car.gear, 1) - 1]) * turns) / REDLINE : 0);
   car.v += (car.gear < 0 ? -1 : 1) * thrust * dt;
   car.v -= sign(car.v) * min(abs(car.v), slow * dt);
   car.v = car.lever === "P" ? 0 : min(TOP, car.v);
@@ -171,14 +187,14 @@ export function step(car: Car, input: Input, on: boolean, dt: number) {
   car.pull += ((car.v - before) / dt - car.pull) * (1 - exp(-dt * 6));
 
   const speed = abs(car.v);
-  if (car.lever === "D") {
+  if (car.gear > 0) {
     const now = turning(speed, car.gear);
     if (speed < 0.3) car.gear = 1;
     else if (car.shift <= 0) {
       const byHand = car.manual || car.hold > 0;
       // By itself: late with the foot down, early without. Braking brings the gears down early, with the engine singing.
-      const up = byHand ? (car.manual ? Infinity : REDLINE - 50) : input.brake ? 8700 : 4200 + 4500 * gas,
-        down = byHand ? LUG : input.brake ? 5600 : up * 0.72;
+      const up = byHand ? (car.manual ? Infinity : REDLINE - 50) : brake ? 8700 : 4200 + 4500 * gas,
+        down = byHand ? LUG : brake ? 5600 : up * 0.72;
       if (now > up && car.gear < GEARS.length) {
         car.gear++;
         car.shift = 0.09;
