@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { CITY, LAMP_EVERY, PLAZAS, SUN } from "./map";
 
 // Shared by every shader: one object, so a change reaches them all.
 export const makeUniforms = () => ({
@@ -9,12 +10,13 @@ export const makeUniforms = () => ({
   uRes: { value: new THREE.Vector2(1, 1) },
   uMirror: { value: null as THREE.Texture | null },
   uMirrorView: { value: new THREE.Matrix4() },
-  uHeading: { value: 0 }, // which way the car points in the evening around it
+  uHeading: { value: 0 }, // which way the car points on the island
   uDrive: { value: 0 }, // from standing (0) to driving (1)
   uBrake: { value: 0 },
 });
 export type Uniforms = ReturnType<typeof makeUniforms>;
 
+const n = (x: number) => x.toFixed(4); // a number as GLSL wants it
 const NOISE = `
 float hash(vec2 p) {
   vec3 q = fract(vec3(p.xyx) * .1031);
@@ -28,29 +30,40 @@ float noise(vec2 p) {
 }
 `;
 
-// The evening around the car, by direction: a dull blue sky, dark trees and street lamps, all out of focus.
+// The sunset around the car, by direction. haze is the plain sky, which things far away fade into; dusk has the clouds,
+// the hills across the water and the sun as well.
 const DUSK = `${NOISE}
 uniform float uHeading, uDrive;
+const vec3 SUN = vec3(${n(Math.sin(SUN.a) * Math.cos(SUN.up))}, ${n(Math.sin(SUN.up))}, ${n(Math.cos(SUN.a) * Math.cos(SUN.up))});
+// From the car to the island, and back.
+vec3 abroad(vec3 d) { float c = cos(uHeading), s = sin(uHeading); return vec3(d.x * c + d.z * s, d.y, d.z * c - d.x * s); }
+vec3 aboard(vec3 d) { float c = cos(uHeading), s = sin(uHeading); return vec3(d.x * c - d.z * s, d.y, d.z * c + d.x * s); }
+float sunward(vec3 w) { return .5 + .5 * dot(normalize(w.xz + 1e-5), normalize(SUN.xz)); }
+vec3 air(vec3 w) {
+  float up = max(w.y, 0.), a = sunward(w), hot = a * a * a;
+  vec3 c = mix(mix(vec3(.24, .19, .33), vec3(1.05, .42, .16), hot), mix(vec3(.13, .16, .34), vec3(.5, .25, .32), hot), smoothstep(0., .26, up));
+  c = mix(c, vec3(.035, .065, .18), smoothstep(.12, .85, up));
+  return c * .62 + vec3(.9, .36, .1) * exp(-distance(w, SUN) * 5.) * .42;
+}
+vec3 haze(vec3 d) { return air(abroad(d)); }
 vec3 dusk(vec3 d) {
-  float up = d.y, turn = mod(atan(d.x, d.z) + uHeading + 3.14159, 6.28318) - 3.14159;
-  vec2 ring = vec2(cos(turn), sin(turn));
-  vec3 c = mix(vec3(.075, .1, .125), vec3(.014, .02, .031), smoothstep(0., .75, up));
-  // Two rows of trees, the far one paler. Sampled around a circle, so there is no seam.
-  float far = noise(ring * 5. + 3.) * .16 + noise(ring * 13.) * .05 + .04;
-  c = mix(c, vec3(.04, .052, .064), smoothstep(.05, -.05, up - far));
-  float near = noise(ring * 3.2 + 9.) * mix(.45, .12, uDrive) + noise(ring * 9. + up * 4.) * .14 - .12;
-  c = mix(c, vec3(.008, .011, .014), smoothstep(.06, -.06, up - near) * .92);
-  // Street lamps: discs, as a lens draws them.
-  for (int row = 0; row < 2; row++) {
-    float count = row == 0 ? 17. : 29., size = row == 0 ? .021 : .011;
-    float at = (turn / 6.28318 + .5) * count, cell = floor(at), a = hash(vec2(cell, 3. + float(row)));
-    vec2 p = vec2((fract(at) - .3 - .4 * a) / count * 6.28318, up - (row == 0 ? .1 + .13 * hash(vec2(cell, 8.)) : .035 + .05 * a));
-    float r = length(p) / size;
-    vec3 tint = mix(vec3(1., .55, .2), vec3(1., .82, .6), hash(vec2(cell, 5.)));
-    c += tint * step(.35, a) * (smoothstep(1.08, .92, r) * (.5 + .3 * smoothstep(.5, 1., r)) + .08 * exp(-r * .6)) * (row == 0 ? .42 : .34) * (1. - uDrive); // on the road, the real lamps take over
-  }
-  // Warm haze where the town is.
-  c += vec3(.05, .022, .009) * exp(-abs(up) * 14.) * (.35 + .65 * noise(ring * 2. + 1.));
+  vec3 w = abroad(d), c = air(w);
+  float a = sunward(w), up = w.y;
+  float disc = distance(w, SUN);
+  c += vec3(5., 2.3, .8) * smoothstep(.04, .034, disc);
+  // Long clouds, lit from below.
+  vec2 q = w.xz / (max(up, 0.) + .1);
+  float cloud = noise(q * vec2(.5, 1.3) + 4.) * .55 + noise(q * vec2(1.3, 3.4)) * .3 + noise(q * vec2(3.1, 8.)) * .15;
+  float thick = smoothstep(.5, .78, cloud) * smoothstep(.015, .12, up);
+  c = mix(c, mix(vec3(.2, .15, .27), vec3(.95, .31, .17), a * a) * (.95 - .5 * smoothstep(.6, .85, cloud)), thick * .75);
+  // Hills across the water, except where the sun goes down.
+  float round = atan(w.x, w.z);
+  vec2 ring = vec2(cos(round), sin(round));
+  float open = 1. - smoothstep(.93, .985, a);
+  float far = (noise(ring * 6. + 3.) * .075 + noise(ring * 17.) * .02 + noise(ring * 60.) * .004) * open - .004;
+  float near = (noise(ring * 4. + 9.) * .05 + noise(ring * 23.) * .012) * open - .012;
+  c = mix(c, air(vec3(w.x, .02, w.z)) * .72 + vec3(.0, .004, .03), smoothstep(.0015, -.0015, up - far));
+  c = mix(c, air(vec3(w.x, .02, w.z)) * .45 + vec3(.0, .004, .03), smoothstep(.0015, -.0015, up - near));
   return c;
 }
 `;
@@ -71,7 +84,7 @@ const LAMPS = `
 uniform float uLamps, uBrake;
 vec3 carLight(vec3 p) {
   float behind = -2.55 - p.z, ahead = p.z - 1.9;
-  vec3 light = vec3(9., .25, .16) * (uLamps + uBrake * 1.6) * exp(-p.x * p.x * .5) * exp(-max(behind, 0.) * 1.1) * smoothstep(-.35, .35, behind);
+  vec3 light = vec3(4.2, .1, .06) * (uLamps + uBrake * 1.6) * exp(-p.x * p.x * .5) * exp(-max(behind, 0.) * 1.1) * smoothstep(-.35, .35, behind);
   float beam = exp(-pow((abs(p.x) - .62 - ahead * .05) / (.4 + max(ahead, 0.) * .24), 2.));
   light += vec3(2.6, 2.8, 3.1) * uLamps * beam * smoothstep(.1, 1.7, ahead) * exp(-max(ahead, 0.) * .24);
   // Far down the road the two beams are one.
@@ -80,24 +93,35 @@ vec3 carLight(vec3 p) {
 }
 vec3 mist(vec3 c, vec3 p) {
   vec3 r = p - cameraPosition;
-  return mix(dusk(normalize(vec3(r.x, .012 * length(r), r.z))), c, exp(-max(0., length(r) - 6.) * mix(.05, .019, uDrive)));
+  float far = length(r);
+  return mix(haze(vec3(r.x, .03 * far, r.z) / far), c, exp(-max(0., far - 40.) * .00065));
+}
+// The last sun and the light of the sky on a face that looks along n.
+vec3 daylight(vec3 n) {
+  return vec3(.15, .165, .27) * (.65 + .35 * n.y) + vec3(1.3, .54, .21) * max(0., dot(n, aboard(SUN)) + .06);
 }
 `;
 
-// The tarmac and the verge, on a ribbon that is laid out along the road in every frame.
-// vTrack is the place on the lap: metres left of the middle, metres along, and half the width of the tarmac there.
-export const ROAD_PLACE = `
-attribute vec3 track;
-varying vec3 vPlace, vTrack;
+// Everything flat: the island itself, and on top of it the roads, each a ribbon with its own measures in vTrack:
+// metres left of its middle, metres along, half its width and its kind (see map.ts).
+export const GROUND_PLACE = `
+attribute vec4 track;
+varying vec3 vPlace;
+varying vec2 vMap;
+varying vec4 vTrack;
 void main() {
-  vPlace = position;
+  vec4 at = modelMatrix * vec4(position, 1.);
+  vPlace = at.xyz;
+  vMap = position.xz;
   vTrack = track;
-  gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.);
+  gl_Position = projectionMatrix * viewMatrix * at;
 }`;
 
-export const ROAD = `${DUSK}
-varying vec3 vPlace, vTrack;
-uniform float uRing, uRingPower;
+const FLAT = `${DUSK}
+varying vec3 vPlace;
+varying vec2 vMap;
+varying vec4 vTrack;
+uniform float uRing, uRingPower, uTime;
 uniform sampler2D uMirror;
 uniform mat4 uMirrorView;
 ${LAMPS}
@@ -106,64 +130,188 @@ float line(float x, float wide) {
   float soft = fwidth(x) + .008;
   return smoothstep(wide + soft, wide - soft, abs(x)) * min(1., wide * 2.4 / soft);
 }
-void main() {
-  vec3 p = vPlace;
-  vec2 g = vec2(vTrack.x, mod(vTrack.y, 3000.)); // the seam lies under the start line
-  vec3 r = normalize(p - cameraPosition);
-  float t = distance(p, cameraPosition), sharp = smoothstep(26., 5., t);
-  // At speed the grain runs together along the road.
-  float grain = mix(.5, noise(g * 95.) * .55 + noise(g.yx * 41.) * .45, sharp * (1. - .7 * uDrive));
-  // Water lies in the hollows of the road.
-  float hollow = noise(g * .55 + 7.) * .6 + noise(g * 1.7) * .28 + noise(g * 6.) * .12;
-  float wet = mix(.55, smoothstep(.36, .58, hollow), smoothstep(40., 9., t));
-  float side = abs(g.x) - vTrack.z;
-  float verge = smoothstep(-.12, .12, side + (noise(g * 3.) - .5) * .5);
-  wet *= 1. - verge;
-  vec2 bump = (vec2(noise(g * 34.), noise(g.yx * 34. + 9.)) - .5) * mix(.06, .004, wet) * sharp;
-  bump += (vec2(noise(g * 5.), noise(g.yx * 5. + 4.)) - .5) * .008;
-  vec4 at = uMirrorView * vec4(p.x, 0., p.z, 1.);
-  vec2 uv = at.xy / at.w * .5 + .5 + bump * vec2(.5, 1.2);
-  vec3 seen = mix(textureLod(uMirror, uv, 3.6).rgb * .6 + textureLod(uMirror, uv, 5.2).rgb * .4, textureLod(uMirror, uv, .7).rgb, wet * .85);
-  float shine = (.035 + .965 * pow(1. - max(0., -r.y), 4.6)) * (1. - .93 * verge);
-  // The car keeps the sky off the road below it.
-  vec2 q = vec2(p.x, p.z + .3);
+vec3 mirrored(vec2 bump, float blur) {
+  vec4 at = uMirrorView * vec4(vPlace.x, 0., vPlace.z, 1.);
+  return textureLod(uMirror, at.xy / at.w * .5 + .5 + bump, blur).rgb;
+}
+// The car keeps the sky off the ground below it.
+float shade() {
+  vec2 q = vec2(vPlace.x, vPlace.z + .3);
   float gap = length(max(abs(q) - vec2(.78, 2.05), 0.));
-  float open = 1. - .97 * exp(-gap * gap * 9.) * (1. - .25 * smoothstep(0., .8, gap));
-  vec3 stone = vec3(.021, .024, .029) * (.35 + 1.3 * grain) * mix(1., .42, wet);
+  return 1. - .97 * exp(-gap * gap * 9.) * (1. - .25 * smoothstep(0., .8, gap));
+}
+vec3 lit(float open) {
+  vec3 light = vec3(.95, .8, .95) * open + carLight(vPlace) * open;
+  return light + vec3(1.1, 1.15, 1.25) * uRingPower * exp(-pow((vPlace.z - uRing) * 1.25, 2.)) * exp(-max(0., abs(vPlace.x) - 1.) * .9) * open * (1. - uDrive);
+}
+`;
 
-  // Paint: dashes between the lanes, a line along each edge, and chequers over the seam where the road closes.
-  float worn = .55 + .45 * smoothstep(.3, .6, noise(g * 7.));
-  float road = smoothstep(20., 8., vTrack.z);
-  float paint = line(abs(g.x) - 2.35, .06) * line(mod(g.y, 12.) - 6., 2.) * road;
-  paint = max(paint, line(side + .45, .07) * road);
-  float along = mod(g.y + 1500., 3000.) - 1500.;
-  float cell = mod(floor(g.x / .9) + floor(along / .9), 2.);
-  paint = max(paint, line(along - .9, .9) * step(side, -.3) * mix(cell, .5, smoothstep(30., 70., t)));
-  stone = mix(stone, vec3(.3, .31, .32) * worn, paint * .8);
-  shine *= 1. - .6 * paint;
-
-  // Grass, or what is left of it at this hour.
-  float blades = noise(g * vec2(26., 19.)) * noise(g * 5.);
-  stone = mix(stone, mix(vec3(.012, .014, .008), vec3(.03, .04, .018), blades * 1.6) * mix(1., .8 + .4 * noise(g * .8), sharp), verge);
-
-  vec3 light = vec3(.95) * open + carLight(p) * open;
-  light += vec3(1.1, 1.15, 1.25) * uRingPower * exp(-pow((p.z - uRing) * 1.25, 2.)) * exp(-max(0., abs(p.x) - 1.) * .9) * open * (1. - uDrive);
-  // Under every street lamp a warm pool: they stand 37.5 metres apart, left and right in turns.
-  float post = floor(g.y / 37.5 + .5), hand = mod(post, 2.) * 2. - 1.;
-  vec2 pool = vec2(g.x - hand * (vTrack.z - 1.2), g.y - post * 37.5);
-  light += vec3(4.6, 2.9, 1.5) * exp(-dot(pool, pool) * .022) * road * open;
-  vec3 c = stone * light + seen * shine * mix(.6, 1.15, wet) * mix(open, 1., .55);
-  gl_FragColor = vec4(mist(c, p), 1.);
+export const ROAD = `${FLAT}
+void main() {
+  vec2 g = vTrack.xy, m = vMap;
+  float kind = vTrack.w, wide = vTrack.z, side = abs(g.x) - wide;
+  bool city = kind > 4.5, bare = kind > 3.5 && !city, strip = kind > 2.5 && !bare && !city, race = kind > 1.5 && kind < 2.5, country = kind > .5 && kind < 1.5;
+  float t = distance(vPlace, cameraPosition), sharp = smoothstep(26., 5., t);
+  if (country && side > -.3 + .5 * noise(m * 2.)) discard;
+  float grain = mix(.5, noise(m * 95.) * .55 + noise(m.yx * 41.) * .45, sharp * (1. - .7 * uDrive));
+  float worn = .6 + .4 * smoothstep(.3, .6, noise(m * 3.));
+  // It has rained: the hollows are still wet.
+  float hollow = noise(m * .55 + 7.) * .6 + noise(m * 1.7) * .28 + noise(m * 6.) * .12;
+  float wet = mix(.35, smoothstep(.5, .68, hollow), smoothstep(60., 15., t));
+  vec3 stone = vec3(.046, .047, .053) * (.55 + .9 * grain) * mix(1., .5, wet) * (.85 + .3 * noise(m * .08));
+  // Paint.
+  float paint = 0.;
+  float zebra = abs(mod(g.y + 50., 100.) - 50.); // from the middle of the nearest crossing
+  if (strip) {
+    paint = line(g.x, .45) * line(mod(g.y, 50.) - 15., 15.);
+    paint = max(paint, line(side + 1.2, .45));
+    paint = max(paint, line(mod(abs(g.x), 3.) - 1.5, .9) * step(abs(g.x), 17.) * (line(g.y - 26., 14.) + line(g.y - 984., 14.)));
+  } else if (race) {
+    paint = line(side + 1.15, .06);
+    float along = g.y - 160., cell = mod(floor(g.x / .8) + floor(along / .8), 2.);
+    paint = max(paint, line(along - .8, .8) * step(side, -1.2) * cell);
+  } else if (city) {
+    paint = line(g.x, .07) * line(mod(g.y, 8.) - 4., 1.6) * step(18., zebra);
+    paint = max(paint, line(zebra - 13.6, 1.4) * line(mod(g.x + .55, 1.1) - .55, .28) * step(side, -.5));
+  } else if (!bare) {
+    paint = line(abs(g.x) - (country ? 0. : .16), .06) * (country ? line(mod(g.y, 12.) - 6., 2.) : 1.);
+    if (!country) paint = max(paint, line(abs(g.x) - wide * .5, .06) * line(mod(g.y, 12.) - 6., 2.));
+    paint = max(paint, line(side + .5, .07));
+  }
+  vec3 colour = mix(stone, vec3(.42, .42, .43) * worn, paint * .85);
+  // Red and white along the race track.
+  if (race && side > -.95) colour = mix(vec3(.4), vec3(.42, .012, .014), step(.5, fract(g.y / 3.2))) * worn;
+  if ((city || kind < .5) && side > -.22) colour = vec3(.15, .145, .15); // the kerb
+  float open = shade();
+  vec3 light = lit(open);
+  if (kind < .5 || city) {
+    float post = floor(g.y / ${n(LAMP_EVERY)} + .5), hand = mod(post, 2.) * 2. - 1.;
+    vec2 pool = vec2(g.x - hand * (wide - 1.2), g.y - post * ${n(LAMP_EVERY)});
+    light += vec3(3.2, 1.9, .95) * exp(-dot(pool, pool) * .018) * open;
+  }
+  vec3 r = normalize(vPlace - cameraPosition);
+  vec2 bump = (vec2(noise(m * 34.), noise(m.yx * 34. + 9.)) - .5) * mix(.05, .004, wet) * sharp + (vec2(noise(m * 5.), noise(m.yx * 5. + 4.)) - .5) * .008;
+  vec3 seen = mix(mirrored(bump * vec2(.5, 1.2), 4.4), mirrored(bump * vec2(.5, 1.2), .9), wet * .85);
+  float shine = (.03 + .97 * pow(1. - max(0., -r.y), 5.)) * mix(.45, 1., wet) * (1. - .5 * paint);
+  gl_FragColor = vec4(mist(colour * light + min(seen, vec3(1.6)) * shine * mix(open, 1., .5), vPlace), 1.);
 }`;
 
-// Everything that stands beside the road. aGlow is how much a part shines by itself.
+export const ISLAND = `${FLAT}
+float shore(float a) { return 1600. + 140. * sin(2. * a + .5) + 90. * sin(3. * a + 2.) + 35. * sin(5. * a + 1.); }
+void main() {
+  vec2 m = vMap;
+  float t = distance(vPlace, cameraPosition), sharp = smoothstep(30., 6., t), mid = smoothstep(220., 40., t);
+  float land = shore(atan(m.x, m.y)) - length(m);
+  vec3 r = normalize(vPlace - cameraPosition);
+  float open = shade();
+  vec3 c;
+  float edge = land + (noise(m * .12) - .5) * 5. + sin(uTime * .5 + noise(m * .02) * 6.) * 1.2;
+  if (edge < 0.) {
+    // The sea: small waves near by, and only their glitter far away.
+    vec2 wave = vec2(noise(m * .9 + uTime * vec2(.5, .3)), noise(m.yx * .9 - uTime * vec2(.4, .55))) - .5;
+    wave += .5 * (vec2(noise(m * 3.1 + uTime), noise(m.yx * 3.1 - uTime)) - .5) * mid;
+    wave += .7 * (vec2(noise(m * .11 + uTime * .12), noise(m.yx * .11)) - .5);
+    vec3 up = normalize(vec3(wave.x * .13, 1., wave.y * .13)), back = reflect(r, up);
+    back.y = abs(back.y);
+    float shine = .04 + .96 * pow(1. - max(0., dot(-r, up)), 5.);
+    vec3 sun = aboard(SUN);
+    c = mix(vec3(.012, .045, .065), mix(haze(back), mirrored(wave * vec2(.01, .05), 1.5), .6), shine);
+    c += vec3(5., 2.2, .8) * pow(max(0., dot(back, sun)), 260.) * shine * 1.6;
+    float foam = smoothstep(-3.4, -.2, edge) * smoothstep(.42, .62, noise(m * 1.4 + uTime * .3) + .25 * smoothstep(-1.5, 0., edge));
+    c = mix(c, vec3(.55, .45, .48), foam * .8 * smoothstep(500., 60., t));
+  } else {
+    float fine = mix(.5, noise(m * 31.) * noise(m * 7.) * 2., sharp), patchy = noise(m * .045) * .6 + noise(m * .21) * .4;
+    // Fields, meadows and the floor of the forest.
+    vec3 grass = mix(vec3(.036, .05, .02), vec3(.09, .082, .034), smoothstep(.3, .7, patchy));
+    vec2 field = floor((m + 30. * noise(m * .01)) / 140.);
+    grass = mix(grass, mix(vec3(.13, .105, .035), vec3(.042, .064, .022), hash(field + 2.)), step(.62, hash(field)) * .7);
+    float wood = step(400., m.y) * smoothstep(720., 700., m.x) * smoothstep(-500., -470., m.x);
+    grass = mix(grass, vec3(.03, .034, .016), wood * .8);
+    c = grass * (.6 + .8 * fine);
+    float wetSand = smoothstep(5., 0., edge);
+    vec3 sand = vec3(.27, .2, .13) * (.8 + .3 * mix(.5, noise(m * 19.), sharp) + .15 * noise(m * 1.3)) * (1. - .55 * wetSand);
+    c = mix(sand, c, smoothstep(38., 46., land + 6. * noise(m * .2)));
+    // Paving: large slabs downtown and on the plazas.
+    vec2 town = abs(m - vec2(${n(CITY.x)}, ${n(CITY.z)})) - vec2(${n(CITY.w + 14)}, ${n(CITY.d + 14)});
+    float stones = step(max(town.x, town.y), 0.);
+    ${PLAZAS.map(([x, z, r]) => `stones = max(stones, step(distance(m, vec2(${n(x)}, ${n(z)})), ${n(r)}));`).join("\n    ")}
+    if (stones > .5) {
+      vec2 slab = m / 1.6;
+      float gap = max(line(fract(slab.x) - .5, .485) * line(fract(slab.y) - .5, .485), smoothstep(12., 40., t));
+      c = vec3(.13, .125, .13) * (.8 + .4 * hash(floor(slab))) * mix(.55, 1., gap) * (.8 + .4 * mix(.5, noise(m * 60.), sharp));
+    }
+    c *= lit(open);
+    float wet = stones * smoothstep(.45, .66, noise(m * .5) * .65 + noise(m * 1.9) * .35) * smoothstep(90., 20., t);
+    float shine = (.03 + .97 * pow(1. - max(0., -r.y), 5.)) * mix(.25 * stones, .9, wet);
+    vec2 bump = (vec2(noise(m * 20.), noise(m.yx * 20.)) - .5) * .008;
+    c += min(mirrored(bump, mix(4., 1., wet)), vec3(1.6)) * shine * mix(open, 1., .5);
+  }
+  gl_FragColor = vec4(mist(c, vPlace), 1.);
+}`;
+
+// Houses. vWall is metres along the wall and up it, or -1 on a roof; vSeed is another number for every house.
+export const HOUSE_PLACE = `
+attribute vec3 tint, wall;
+varying vec3 vPlace, vFace, vTint, vWall;
+void main() {
+  vec4 at = modelMatrix * vec4(position, 1.);
+  vPlace = at.xyz;
+  vFace = mat3(modelMatrix) * normal;
+  vTint = tint;
+  vWall = wall;
+  gl_Position = projectionMatrix * viewMatrix * at;
+}`;
+export const HOUSE = `${DUSK}
+varying vec3 vPlace, vFace, vTint, vWall;
+${LAMPS}
+void main() {
+  vec3 n = normalize(vFace), r = normalize(vPlace - cameraPosition);
+  float seed = abs(vWall.z), t = distance(vPlace, cameraPosition);
+  vec3 c = vTint * (daylight(n) + carLight(vPlace) * .8 * smoothstep(5., .5, vPlace.y));
+  if (vWall.x >= 0. && vWall.z > 0.) {
+    // Glass between bands of wall. Some offices are still at work.
+    vec2 pane = vWall.xy / vec2(2.7, 3.5), at = fract(pane), cell = floor(pane);
+    vec2 soft = fwidth(pane) + .01;
+    float bars = seed > .5 ? .06 : .2;
+    float glass = smoothstep(bars - soft.x, bars + soft.x, at.x) * smoothstep(1. - bars + soft.x, 1. - bars - soft.x, at.x)
+      * smoothstep(.16 - soft.y, .16 + soft.y, at.y) * smoothstep(.9 + soft.y, .9 - soft.y, at.y);
+    float small = smoothstep(.35, .9, max(soft.x, soft.y)); // too far away to tell the windows apart
+    glass = mix(glass, seed > .5 ? .65 : .42, small);
+    float busy = hash(cell + seed * 91.), on = mix(step(.68, busy) * (.5 + .9 * hash(cell * 3.1 + seed)), .3, small);
+    vec3 warm = mix(vec3(1.15, .5, .15), vec3(.62, .7, .95), step(.86, hash(cell + 7.)));
+    // Brightest under the ceiling, with something standing at the window here and there.
+    warm *= mix((.45 + .75 * at.y) * (.7 + .3 * step(.35, noise(vWall.xy * vec2(1.1, .8) + seed * 50.))), 1., small);
+    float edge = pow(1. - max(0., dot(-r, n)), 4.);
+    vec3 back = reflect(r, n);
+    vec3 inside = haze(vec3(back.x, abs(back.y) + .02, back.z)) * (.3 + .7 * edge) + vec3(.008, .012, .02);
+    c = mix(c, inside + warm * on * .85, glass);
+    // Shops on the ground floor.
+    if (vWall.y < 4.2) {
+      float shop = floor(vWall.x / 9.), sign_ = line_(vWall.y - 3.7, .28) * step(.12, fract(vWall.x / 9.)) * step(.35, hash(vec2(shop, seed)));
+      vec3 hue = .5 + .5 * cos(6.283 * (hash(vec2(shop, seed + 3.)) + vec3(0., .33, .67)));
+      float window = step(.06, fract(vWall.x / 4.5)) * step(.4, vWall.y) * step(vWall.y, 3.2);
+      float deep = noise(vWall.xy * vec2(.9, .35) + shop * 7.) * .6 + noise(vWall.xy * vec2(3.1, 1.7)) * .4;
+      c = mix(c, mix(vec3(1.1, .5, .17), vec3(.55, .62, .8), step(.7, hash(vec2(shop, 5.)))) * (.12 + .75 * deep) * (.5 + .22 * vWall.y), window * .85);
+      c = mix(c, hue * hue * 1.5, sign_);
+    }
+  }
+  gl_FragColor = vec4(mist(c, vPlace), 1.);
+}`.replace("void main", `float line_(float x, float wide) { return smoothstep(wide + .03, wide - .03, abs(x)); }
+void main`);
+
+// Everything else that stands about: a tint brighter than white is a lamp.
 export const PROP_PLACE = `
 varying vec3 vPlace, vFace, vTint;
 attribute vec3 tint;
 void main() {
-  vec4 at = instanceMatrix * vec4(position, 1.);
+  #ifdef USE_INSTANCING
+    mat4 stand = modelMatrix * instanceMatrix;
+  #else
+    mat4 stand = modelMatrix;
+  #endif
+  vec4 at = stand * vec4(position, 1.);
   vPlace = at.xyz;
-  vFace = normalize(mat3(instanceMatrix) * normal);
+  vFace = normalize(mat3(stand) * normal);
   vTint = tint;
   gl_Position = projectionMatrix * viewMatrix * at;
 }`;
@@ -171,21 +319,21 @@ export const PROP = `${DUSK}
 varying vec3 vPlace, vFace, vTint;
 ${LAMPS}
 void main() {
-  vec3 toCar = normalize(vec3(0., .6, 1.9) - vPlace);
   vec3 c = vTint;
-  // Brighter than white means that it is a lamp; a red or white above one half is a reflector.
-  float shines = step(1., max(c.r, c.b)), back = step(.5, max(c.r, c.b)) * (1. - shines);
-  vec3 lit = min(c, vec3(1.)) * (.05 + .05 * max(0., vFace.y) + (.12 + .5 * max(0., dot(vFace, toCar)) + back * 7.) * carLight(vPlace) * smoothstep(4.2, .4, vPlace.y));
+  float shines = step(1., max(c.r, max(c.g, c.b)));
+  vec3 lit = min(c, vec3(1.)) * (daylight(normalize(vFace)) + carLight(vPlace) * smoothstep(4.2, .4, vPlace.y));
   gl_FragColor = vec4(mist(mix(lit, c, shines), vPlace), 1.);
 }`;
 
-// Trees: a flat drawing on a card that always faces the road.
+// Trees: a flat drawing on a card that always faces the camera.
 export const TREE_PLACE = `
 varying vec2 vUv;
 varying vec3 vPlace;
 void main() {
   vUv = uv;
-  vec4 at = instanceMatrix * vec4(position, 1.);
+  vec4 at = modelMatrix * instanceMatrix * vec4(0., 0., 0., 1.);
+  vec2 to = normalize(cameraPosition.xz - at.xz);
+  at.xyz += vec3(to.y, 0., -to.x) * position.x * instanceMatrix[0].x + vec3(0., position.y * instanceMatrix[1].y, 0.);
   vPlace = at.xyz;
   gl_Position = projectionMatrix * viewMatrix * at;
 }`;
@@ -197,24 +345,12 @@ ${LAMPS}
 void main() {
   vec4 tree = texture2D(uTree, vUv);
   if (tree.a < .4) discard;
-  vec3 c = vec3(.013, .017, .016) * (.4 + tree.g * 1.6) + tree.g * vec3(.05, .06, .035) * carLight(vPlace) * smoothstep(7., .5, vPlace.y) * .6;
+  // The leaves let the low sun through: brightest when it is behind them.
+  vec3 r = normalize(vPlace - cameraPosition);
+  float through = pow(max(0., dot(r, aboard(SUN))), 3.);
+  vec3 leaf = tree.rgb * tree.rgb;
+  vec3 c = leaf * (vec3(.24, .25, .38) + vec3(.5, .24, .12) * (.35 + .65 * vUv.y) + vec3(1.3, .55, .16) * through + carLight(vPlace) * smoothstep(7., .5, vPlace.y) * .6);
   gl_FragColor = vec4(mist(c, vPlace), 1.);
-}`;
-
-// The number. Shape comes from a texture, light from here.
-export const NUMBER = `${NOISE}
-varying vec2 vUv;
-uniform sampler2D uShape;
-uniform float uGlow, uFade;
-void main() {
-  float shape = texture2D(uShape, vUv).a;
-  // Comes on like a neon sign: from the left, with a flicker.
-  float on = smoothstep(0., .25, uGlow * 1.25 - vUv.x);
-  on *= 1. - .6 * step(.55, hash(vec2(floor(uGlow * 34.), 2.))) * step(uGlow, .98);
-  vec3 c = mix(vec3(.07, .001, .003), vec3(.36, .006, .01), smoothstep(.1, 1., vUv.y));
-  shape *= uFade;
-  if (shape < .004) discard;
-  gl_FragColor = vec4(c * mix(.05, 1., on), shape);
 }`;
 
 export const FINISH = `${NOISE}

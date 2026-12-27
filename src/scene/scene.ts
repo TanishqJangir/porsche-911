@@ -2,16 +2,18 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
-import { makeEnvironment, numberTexture } from "./backdrop";
+import { makeEnvironment } from "./backdrop";
 import { makeBays } from "./bays";
+import { sketch } from "./chart";
 import { CLOSED, makeDash, makeKnob, MODES, PAGES, START, TOUCH, type State } from "./dash";
-import { bend, change, grip as hold, LOCK, makeCar, park, select, shown, step as advance, tip, TOP, TYRES, type Lever } from "./drive";
+import { change, grip as hold, LOCK, makeCar, park, select, shown, step as advance, tip, TOP, TYRES, type Lever } from "./drive";
+import { LAMP_EVERY, nameOf, SPOTS } from "./map";
 import { dress } from "./materials";
 import { makeMusic } from "./music";
 import { PAINTS } from "./paints";
-import { COVER, FINISH, makeUniforms, NUMBER, PLACE, SKY } from "./shaders";
+import { COVER, FINISH, makeUniforms, PLACE, SKY } from "./shaders";
 import { makeEngine } from "./sound";
-import { makeWorld } from "./world";
+import { makeWorld, room } from "./world";
 
 // "Porsche 911 Gt3 Rs" by musiss (sketchfab.com), CC Attribution. Made smaller for the web. Keep this credit.
 const MODEL = "/car.glb";
@@ -33,12 +35,12 @@ const ease = (from: number, to: number, x: number) => {
 
 export type Pedal = "gas" | "back" | "brake" | "left" | "right";
 // What the page around the scene wants to know.
-export type News = { on: boolean; seat: boolean; driving: boolean; speed: number; rpm: number; gear: string; lever: Lever; manual: boolean; say: string; lamps: boolean; turn: number; hazard: boolean; playing: boolean; song: string; near: boolean };
+export type News = { on: boolean; seat: boolean; driving: boolean; speed: number; rpm: number; gear: string; lever: Lever; manual: boolean; say: string; lamps: boolean; turn: number; hazard: boolean; playing: boolean; song: string; near: boolean; place: string };
 type Hooks = { loading: (part: number) => void; news: (news: News) => void };
 export type Scene = ReturnType<typeof mountCar>;
 
-// switches is where the buttons go that lie over the doors and the controls of the car.
-export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: Hooks) {
+// switches is where the buttons go that lie over the doors and the controls of the car; map is the small map on the page.
+export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, map: HTMLCanvasElement, hooks: Hooks) {
   const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
   const canvas = renderer.domElement;
   canvas.style.cssText = "position:absolute;inset:0;width:100%;height:100%";
@@ -50,28 +52,13 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
   let environment = makeEnvironment(renderer);
   scene.environment = environment.texture;
   scene.environmentIntensity = 0.62;
-  const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 200);
+  const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 7000);
   const mirrorCamera = new THREE.PerspectiveCamera();
 
   const sky = new THREE.Mesh(new THREE.SphereGeometry(90, 48, 32), new THREE.ShaderMaterial({ vertexShader: PLACE, fragmentShader: SKY, uniforms, side: THREE.BackSide, depthWrite: false }));
   sky.renderOrder = -2;
-  const world = makeWorld(uniforms),
-    road = world.road;
-  const glow = { value: 0 },
-    fade = { value: 1 };
-  const number = new THREE.Mesh(
-    new THREE.PlaneGeometry(2, 1),
-    new THREE.ShaderMaterial({
-      vertexShader: "varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }",
-      fragmentShader: NUMBER,
-      uniforms: { uShape: { value: numberTexture() }, uGlow: glow, uFade: fade },
-      transparent: true,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    }),
-  );
-  number.renderOrder = -1;
-  scene.add(sky, world.group, number);
+  const world = makeWorld(uniforms);
+  scene.add(sky, world.group);
 
   const target = (samples: number) =>
     new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
@@ -90,6 +77,8 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
 
   const engine = makeEngine();
   const state: State = { on: false, hazard: false, light: false, lamps: true, turn: 0, mode: 0, page: 0, near: false, doors: [false, false, false, false] };
+  let drive = makeCar(),
+    parked = 0; // which of the places it was put on last
   let trip = { far: 0, time: 0, top: 0 };
   const music = makeMusic(() => {
     if (gone) return;
@@ -97,7 +86,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     tell();
     if (calm.matches) draw();
   });
-  const dash = makeDash(state, music.read, () => trip);
+  const dash = makeDash(state, music.read, () => trip, () => drive);
   const bays = makeBays();
   let awake = 0.35, // how bright the instruments are
     beam = 1, // the car's own lights, from off to on
@@ -116,14 +105,15 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
   let stick: { x: number; y: number; spent: boolean } | null = null; // the hand on the lever
   let say = "", // a word from the gearbox
     sayFor: ReturnType<typeof setTimeout> | undefined;
-  let drive = makeCar(),
-    chase = 0, // from circling the standing car (0) to following it (1)
+  let chase = 0, // from circling the standing car (0) to following it (1)
     reversing = false, // the last way it went was backwards
     around = 0, // the view: over the nose (0) or over the tail (1)
     lean = 0, // the camera swings out in a bend
     told = 0, // when the page last heard news
     lastGas = 0;
   const pedals = new Set<Pedal>();
+  let paused = false,
+    sense = 1; // how sensitive the steering is
   let steerGoal = 0, // where the hand has turned the steering wheel to
     grip: number | null = null; // where on the rim it is held, or null
   const straight = new THREE.Quaternion(); // the steering wheel at rest
@@ -375,7 +365,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     const pace = abs(drive.v),
       { playing, title } = music.read(),
       { lamps, turn, hazard, near } = state;
-    hooks.news({ lamps, turn, hazard, near, playing, song: title, on: state.on, seat, driving: pace > 1, speed: round(pace * 3.6), rpm: round(drive.rpm / 100) * 100, gear: shown(drive), lever: drive.lever, manual: drive.manual, say });
+    hooks.news({ lamps, turn, hazard, near, playing, song: title, on: state.on, seat, driving: pace > 1, place: nameOf(drive.x, drive.z), speed: round(pace * 3.6), rpm: round(drive.rpm / 100) * 100, gear: shown(drive), lever: drive.lever, manual: drive.manual, say });
   }
   function speak(words: string) {
     say = words;
@@ -484,7 +474,8 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     const angle = mix(free, doorAngle, near_);
     // A narrow screen steps back until the whole car fits.
     const out = 8.4 * max(1, 1.45 / wide) ** 0.86;
-    const far = mix(mix(out, 6.4 * max(1, 1.2 / wide) ** 0.7 - max(-15, drive.pull) * 0.05, chase), 1.9, near_);
+    const wish = mix(mix(out, 6.4 * max(1, 1.2 / wide) ** 0.7 - max(-15, drive.pull) * 0.05, chase), 1.9, near_);
+    const far = near_ < 1 ? max(1.9, room(drive, -sin(angle), cos(angle), wish)) : wish;
     const height = mix(max(0.35, mix(0.8 + 0.25 * sin(orbit * 0.11), 1.75, chase) + lift), 0.93, near_);
     // Headings: 0 looks over the car's nose.
     const ahead = round((PI - doorAngle) / (2 * PI)) * 2 * PI;
@@ -513,8 +504,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
       windows.opacity = mix(0.72, 0.1, inside);
       windows.envMapIntensity = 1 - 0.85 * inside;
     }
-    // The road bends under the car, so the wheels follow it a little even with no hand on the steering wheel.
-    const shown = max(-LOCK, min(LOCK, drive.steer - ((bend(drive.s) * 2.457) / TYRES) * LOCK * min(1, pace / 5)));
+    const shown = drive.steer;
     if (column) column.quaternion.copy(straight).multiply(twist.setFromAxisAngle(UP, shown));
     for (const { plate, rest, pulled } of paddles) plate.position.copy(rest).addScaledVector(UP, -0.009 * pulled); // the column's own y points away from the driver
     if (lever) {
@@ -545,20 +535,10 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     dash.set(turns, awake, inside, flash, !!start?.matches(":active"), calm.matches ? 0 : time);
     seat = inside > 0.9;
     placeSwitches();
-    // The number stands behind the car, wherever we are, and ahead of the driver.
-    const behind = mix(angle, PI - ahead, inside),
-      gap = mix(3.6, 6.5, inside);
-    number.position.set(sin(behind) * gap, 0, MIDDLE - cos(behind) * gap);
-    const tall = min(3.25, (out + 3.6) * 0.255 * wide);
-    number.scale.set(tall, tall, 1);
-    number.position.y = tall / 2 - 0.02;
-    number.rotation.y = -behind;
-    fade.value = 1 - ease(0, 0.6, chase);
-    number.visible = fade.value > 0;
-    uniforms.uHeading.value = drive.heading;
     uniforms.uDrive.value = chase;
     rush.value = calm.matches ? 0 : (pace / TOP) ** 1.5 * (1 - 0.7 * inside);
-    world.lay(drive, camera.position, tail);
+    world.lay(drive, calm.matches ? 0 : time);
+    scene.environmentRotation.y = -drive.heading; // the bodywork mirrors the sunset where it is
 
     mirrorCamera.copy(camera);
     mirrorCamera.position.y *= -1;
@@ -582,7 +562,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     if (ready) since += step;
     const settle = (rate: number) => 1 - exp(-step * rate);
     // Left alone, the ring runs along the car now and then.
-    const goal = chase > 0.5 ? world.nearestLamp(drive.s) : cursor ? ringFor(cursor.x, cursor.y) : 6.5 * sin(time * 0.42 - 1.2);
+    const goal = chase > 0.5 ? LAMP_EVERY / 2 - (trip.far % LAMP_EVERY) : cursor ? ringFor(cursor.x, cursor.y) : 6.5 * sin(time * 0.42 - 1.2);
     // On the road every street lamp runs along the bodywork as it goes by.
     uniforms.uRing.value = chase > 0.5 ? goal : uniforms.uRing.value + (goal - uniforms.uRing.value) * settle(6);
     // The ring belongs to the paint: it goes out on the way in.
@@ -593,8 +573,9 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
       standing = abs(drive.v) < 0.3;
     const side = (pedals.has("right") ? 1 : 0) - (pedals.has("left") ? 1 : 0);
     const gear = drive.gear;
-    const wheel = grip !== null ? max(-1, min(1, steerGoal / hold(drive.v))) : side || null;
-    advance(drive, { gas: pedals.has("gas") ? 1 : 0, back: pedals.has("back") ? 1 : 0, brake: pedals.has("brake") ? 1 : 0, steer: wheel, hand: grip !== null }, engine.caught(), step);
+    const wheel = grip !== null ? max(-max(1, sense), min(max(1, sense), steerGoal / hold(drive.v))) : side || null;
+    advance(drive, { gas: pedals.has("gas") ? 1 : 0, back: pedals.has("back") ? 1 : 0, brake: pedals.has("brake") ? 1 : 0, steer: wheel, hand: grip !== null, sense }, engine.caught(), step);
+    if (drive.bump > 1.5) engine.thud(min(1, drive.bump / 15));
     const { gas } = drive;
     const pace = abs(drive.v);
     if (pace > 0.1) {
@@ -607,7 +588,9 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     if (waiting && engine.caught()) waiting();
     if ((lastGas && !gas && drive.rpm > 4800) || (gear && drive.gear > gear && drive.rpm > 6500)) engine.crackle(lastGas && !gas ? 5 : 2, ease(0.5, 1, way));
     lastGas = gas;
-    chase += ((moving ? 1 : 0) - chase) * settle(moving ? 1.1 : 1.6);
+    // It stays behind the car for as long as it is in gear, also when it stops to turn round.
+    const follow = moving || drive.lever === "D";
+    chase += ((follow ? 1 : 0) - chase) * settle(follow ? 1.6 : 1.2);
     // The view turns round for reverse, stays while the car stands, and comes back once it goes forward or into P.
     if (drive.gear < 0) reversing = true;
     else if (drive.v > 0.3 || !drive.gear) reversing = false;
@@ -618,7 +601,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     tilt.push -= tilt.push * settle(9);
     for (const paddle of paddles) paddle.pulled -= paddle.pulled * settle(9);
     if (chase < 0.001) chase = 0;
-    lean += (drive.psi * 0.7 - bend(drive.s) * drive.v * 0.35 - lean) * settle(2.5);
+    lean += (max(-0.5, min(0.5, drive.yaw * -0.4 * Math.sign(drive.v))) - lean) * settle(2.5);
     uniforms.uBrake.value += (drive.brake - uniforms.uBrake.value) * settle(18);
     // Let go of the view and it swings back behind the car.
     if (chase > 0.3 && !held) {
@@ -654,7 +637,6 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     }
     turn += ((cursor ? cursor.x * 0.16 : 0) - turn) * settle(2);
     show.value = min(1, since / 1.2);
-    glow.value = min(1, max(0, since - 0.5) / 1.5);
     uniforms.uLamps.value = min(1, max(0, since - 0.3) / 0.6) * (0.6 + 0.6 * near) * beam;
   }
 
@@ -662,7 +644,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     if (gone || !canvas.width || !ready) return;
     if (calm.matches) {
       // A still picture: everything is on.
-      show.value = glow.value = 1;
+      show.value = 1;
       uniforms.uLamps.value = state.lamps ? 1 : 0;
       if (chase < 0.5) uniforms.uRing.value = 1.5;
       uniforms.uRingPower.value = 0.7;
@@ -670,12 +652,12 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     uniforms.uTime.value = time;
     for (const lamp of lamps) lamp.emissiveIntensity = lamp.userData.lamp * (uniforms.uLamps.value + (lamp.userData.lamp === 9 ? uniforms.uBrake.value * 1.3 : 0));
     place();
-    road.visible = false;
+    world.flat.visible = false;
     // From the driver's seat, nobody sees the car itself in the wet road.
     if (body) body.visible = dash.group.visible = !seat;
     renderer.setRenderTarget(mirror);
     renderer.render(scene, mirrorCamera);
-    road.visible = true;
+    world.flat.visible = true;
     if (body) body.visible = dash.group.visible = true;
     renderer.setRenderTarget(picture);
     renderer.render(scene, camera);
@@ -699,6 +681,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
         dash.screen();
       }
       tell();
+      sketch(map, drive);
     }
     // With reduced motion the picture moves only while someone drives.
     if (calm.matches && !busy()) {
@@ -714,7 +697,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
   function play() {
     cancelAnimationFrame(raf);
     raf = last = 0;
-    if (visible && (!calm.matches || busy())) raf = requestAnimationFrame(loop);
+    if (visible && !paused && (!calm.matches || busy())) raf = requestAnimationFrame(loop);
     else draw();
   }
   function size() {
@@ -759,7 +742,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
       if (at) {
         const by = at.angle - grip;
         // Close to the middle the angle jumps about.
-        if (at.out > 0.03) steerGoal = max(-LOCK, min(LOCK, steerGoal + atan2(sin(by), cos(by))));
+        if (at.out > 0.03) steerGoal = max(-LOCK, min(LOCK, steerGoal + atan2(sin(by), cos(by)) * sense));
         grip = at.angle;
       }
       if (calm.matches) {
@@ -880,7 +863,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     "keydown",
     (event) => {
       const pedal = KEYS[event.code];
-      if (typing(event) || (event.code === "Space" && (event.target as Element).closest?.("button, a"))) return;
+      if (paused || typing(event) || (event.code === "Space" && (event.target as Element).closest?.("button, a"))) return;
       if (pedal) {
         event.preventDefault();
         // In P there is nothing to steer: there, D is the gear.
@@ -926,7 +909,8 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
   document.addEventListener("selectstart", (event) => held && event.preventDefault(), { signal });
   document.documentElement.addEventListener("pointerleave", leave, options);
   calm.addEventListener("change", play, options);
-  document.addEventListener("visibilitychange", () => engine.hush(!visible || document.hidden), options);
+  const hush = () => engine.hush(paused || !visible || document.hidden);
+  document.addEventListener("visibilitychange", hush, options);
   // three restores the rest by itself after the browser took the context away.
   canvas.addEventListener(
     "webglcontextrestored",
@@ -939,7 +923,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
   );
   const seen = new IntersectionObserver(([entry]) => {
     visible = entry.isIntersecting;
-    engine.hush(!visible || document.hidden);
+    hush();
     play();
   });
   seen.observe(main);
@@ -957,6 +941,17 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
       engine.mute(quiet);
       music.mute(quiet);
     },
+    // Everything stands still, the sound too.
+    pause(on: boolean) {
+      paused = on;
+      letGo();
+      hush();
+      music.hold(on);
+      play();
+    },
+    steering(to: number) {
+      sense = to;
+    },
     flip,
     music: { toggle: music.toggle, skip: music.skip },
     paint(i: number) {
@@ -966,16 +961,17 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
       for (const { color, coat: which } of coats) color.copy(coat[which]);
       draw();
     },
-    // Back to the square where it all began.
+    // Put away: each time on the next of the places in map.ts.
     home() {
       letGo();
-      drive = makeCar();
+      drive = makeCar(SPOTS[(parked = (parked + 1) % SPOTS.length)]);
       say = "";
       trip = { far: 0, time: 0, top: 0 };
       look(false);
       turnKey(false);
       chase = around = lean = yaw = lift = 0;
       reversing = false;
+      orbit = 0;
       since = 0; // the picture comes up from black again
       draw();
     },

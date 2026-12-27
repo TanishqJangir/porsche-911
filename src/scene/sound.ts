@@ -327,12 +327,19 @@ export function makeEngine() {
       click(320, 0.12, 1.6);
       click(1700, 0.03, 0.5, 0.02);
     },
+    // Into a wall or a tree.
+    thud(hard: number) {
+      if (!context) return;
+      note("sine", 95, 34, 0.3, 0.3 + 0.7 * hard);
+      click(240, 0.16, 2.2 * hard);
+      click(2100, 0.09, 0.8 * hard, 0.02);
+    },
     mute(quiet: boolean) {
       muted = quiet;
       if (context) out.gain.setTargetAtTime(quiet ? 0 : 1, context.currentTime, 0.03);
     },
     hush(quiet: boolean) {
-      if (context && context.state !== "closed") void (quiet ? context.suspend() : context.resume());
+      if (context && context.state !== "closed") (quiet ? context.suspend() : context.resume()).catch(() => {}); // closed in the meantime
     },
     close() {
       if (context) void context.close();

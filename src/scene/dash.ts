@@ -1,8 +1,10 @@
 import * as THREE from "three";
+import { arrow, chart } from "./chart";
 import { shown, type Car } from "./drive";
+import { compass, nameOf, SPOTS } from "./map";
 import type { Playing } from "./music";
 
-const { sin, cos, abs, max, floor, round, PI } = Math;
+const { sin, cos, abs, floor, hypot, max, round, PI } = Math;
 
 // The start button: left of the steering wheel, beside the ignition switch, just clear of the rim.
 export const START: THREE.Vector3Tuple = [0.594, 0.655, 0.392];
@@ -84,7 +86,7 @@ export function makeKnob() {
 }
 
 // The rev counter and the screen in the middle, laid over the model's own.
-export function makeDash(state: State, song: () => Playing, trip: () => Trip) {
+export function makeDash(state: State, song: () => Playing, trip: () => Trip, where: () => Car) {
   const group = new THREE.Group();
   const put = (object: THREE.Object3D, at: THREE.Vector3Tuple, tilt: number) => {
     object.position.set(...at);
@@ -152,66 +154,34 @@ export function makeDash(state: State, song: () => Playing, trip: () => Trip) {
   const GREY = "#9aa3ad",
     RED = "#ff4a44";
   const pages: ((c: CanvasRenderingContext2D, text: (words: string, x: number, y: number, size: number, color?: string) => void) => void)[] = [
-    // The map is a picture: this road is nowhere. Only the metres to the turn are counted down.
+    // Where the car is, with its nose up.
     (c, text) => {
+      const car = where();
       c.save();
       c.beginPath();
       c.rect(1000, 0, 1048, 636);
       c.clip();
-      c.fillStyle = "#121822";
+      c.fillStyle = "#12273a";
       c.fillRect(1000, 0, 1048, 636);
-      c.fillStyle = "#10261d";
-      c.beginPath();
-      c.ellipse(1800, 150, 230, 130, 0.3, 0, 7);
-      c.fill();
-      c.strokeStyle = "#2a3443";
-      c.lineWidth = 12;
-      for (let i = -4; i < 14; i++) {
-        c.beginPath();
-        c.moveTo(1000 + i * 105, 0);
-        c.lineTo(920 + i * 120, 636);
-        c.moveTo(1000, i * 92 + 30);
-        c.lineTo(2048, i * 92 - 80);
-        c.stroke();
-      }
-      c.lineCap = c.lineJoin = "round";
-      for (const [color, width] of [["#0b0e13", 44], ["#e4141c", 26]] as const) {
-        c.strokeStyle = color;
-        c.lineWidth = width;
-        c.beginPath();
-        c.moveTo(1410, 700);
-        c.bezierCurveTo(1420, 520, 1430, 470, 1436, 390);
-        c.bezierCurveTo(1450, 250, 1600, 330, 1650, 220);
-        c.bezierCurveTo(1690, 130, 1810, 150, 1940, 60);
-        c.stroke();
-      }
-      c.fillStyle = "#fff";
-      c.beginPath();
-      c.moveTo(1424, 440);
-      c.lineTo(1460, 530);
-      c.lineTo(1420, 508);
-      c.lineTo(1380, 526);
-      c.fill();
-      text("Porscheplatz", 1500, 470, 40, "#c3cad3");
-      text("Schwieberdinger Str.", 1090, 300, 40, "#c3cad3");
+      c.translate(1524, 400);
+      chart(c, car, 1.5, true);
+      arrow(c, 34);
       c.restore();
-      c.strokeStyle = "#fff";
-      c.lineWidth = 22;
-      c.beginPath();
-      c.moveTo(400, 200);
-      c.lineTo(400, 130);
-      c.arcTo(400, 96, 434, 96, 34);
-      c.lineTo(500, 96);
-      c.moveTo(466, 54);
-      c.lineTo(508, 96);
-      c.lineTo(466, 138);
-      c.stroke();
-      const left = 1200 - (trip().far % 1200);
-      text(`${max(10, round(left / 10) * 10)} m`, 560, 125, 100);
-      text("Turn right", 390, 262, 56, "#c3cad3");
-      text("Porsche Museum", 390, 395, 64);
-      text("Stuttgart-Zuffenhausen", 390, 468, 48, GREY);
-      text("8 min", 390, 560, 64, RED);
+      text("You are on", 390, 80, 50, GREY);
+      text(nameOf(car.x, car.z), 390, 165, 82);
+      text(`Heading ${compass(car.heading)}`, 390, 262, 56, "#c3cad3");
+      text("Nearby", 390, 390, 50, GREY);
+      const far = ({ x, z }: { x: number; z: number }) => hypot(x - car.x, z - car.z);
+      [...SPOTS]
+        .sort((a, b) => far(a) - far(b))
+        .filter((spot) => far(spot) > 60)
+        .slice(0, 2)
+        .forEach((spot, i) => {
+          text(spot.name, 390, 470 + i * 88, 60);
+          c.textAlign = "right";
+          text(`${(far(spot) / 1000).toFixed(1)} km`, 960, 470 + i * 88, 56, RED);
+          c.textAlign = "left";
+        });
     },
     (c, text) => {
       const { title, artist, number, of, playing, at, long } = song();

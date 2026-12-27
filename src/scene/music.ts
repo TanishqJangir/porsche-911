@@ -249,6 +249,9 @@ export function makeMusic(changed: () => void) {
     }
   }
   player.addEventListener("ended", () => skip(1));
+  // A song may get ready while the game is paused.
+  let held = false;
+  player.addEventListener("play", () => held && player.pause());
 
   return {
     toggle: () => (wanted ? pause() : void play()),
@@ -280,6 +283,12 @@ export function makeMusic(changed: () => void) {
     }),
     volume(loud: number) {
       player.volume = loud;
+    },
+    // While the game is paused. The song goes on where it was.
+    hold(on: boolean) {
+      held = on;
+      if (on) player.pause();
+      else if (wanted && player.src) player.play().catch(pause);
     },
     mute(quiet: boolean) {
       player.muted = quiet;
