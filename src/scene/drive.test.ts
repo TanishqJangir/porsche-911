@@ -124,6 +124,14 @@ test("S brakes, and reverses only when it is held after the stop", () => {
   assert.equal(select(car, "P", true), "");
 });
 
+test("it stops from top speed in four seconds", () => {
+  const car = inGear();
+  car.v = 349 / 3.6;
+  car.gear = 7;
+  run(car, back, 4);
+  assert.ok(Math.abs(car.v) < 3, `still at ${car.v}`);
+});
+
 test("backing up a whole lap stays on the road", () => {
   for (const steer of [null, -1, 1]) {
     const car = inGear();

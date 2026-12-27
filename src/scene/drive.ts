@@ -142,7 +142,8 @@ export function step(car: Car, input: Input, on: boolean, dt: number) {
     const engine = (PULL * torque(max(turns, abs(car.gear) === 1 ? 4000 : 0))) / GEARS[max(car.gear, 1) - 1];
     thrust = gas * min(engine, 11 * min(1, 0.7 + pace * 0.0375));
   }
-  const slow = brake * 15 + 0.25 + DRAG * pace * pace + (car.gear && !gas ? ((35 / GEARS[max(car.gear, 1) - 1]) * turns) / REDLINE : 0);
+  // The faster it goes, the harder the wing presses the tyres down and the harder it can brake.
+  const slow = brake * (22 + 0.0016 * pace * pace) + 0.25 + DRAG * pace * pace + (car.gear && !gas ? ((35 / GEARS[max(car.gear, 1) - 1]) * turns) / REDLINE : 0);
   car.v += (car.gear < 0 ? -1 : 1) * thrust * dt;
   car.v -= sign(car.v) * min(abs(car.v), slow * dt);
   car.v = car.lever === "P" ? 0 : min(TOP, car.v);

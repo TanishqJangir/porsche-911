@@ -420,7 +420,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     const angle = mix(free, doorAngle, near_);
     // A narrow screen steps back until the whole car fits.
     const out = 8.4 * max(1, 1.45 / wide) ** 0.86;
-    const far = mix(mix(out, 6.4 * max(1, 1.2 / wide) ** 0.7 - drive.pull * 0.05, chase), 1.9, near_);
+    const far = mix(mix(out, 6.4 * max(1, 1.2 / wide) ** 0.7 - max(-15, drive.pull) * 0.05, chase), 1.9, near_);
     const height = mix(max(0.35, mix(0.8 + 0.25 * sin(orbit * 0.11), 1.75, chase) + lift), 0.93, near_);
     // Headings: 0 looks over the car's nose.
     const ahead = round((PI - doorAngle) / (2 * PI)) * 2 * PI;
