@@ -26,11 +26,11 @@ function Button({ children, main, ...rest }: { children: ReactNode; main?: boole
   );
 }
 
-function Gear(props: React.ComponentProps<"button">) {
+function Gear({ wide, ...props }: { wide?: boolean } & React.ComponentProps<"button">) {
   return (
     <button
       type="button"
-      className={`pointer-events-auto size-11 cursor-pointer rounded-xl bg-black/45 text-sm font-semibold transition-[background-color,scale] hover:bg-black/70 active:scale-95 aria-pressed:bg-white aria-pressed:text-black ${ring}`}
+      className={`pointer-events-auto h-11 ${wide ? "px-4" : "w-11"} cursor-pointer rounded-xl bg-black/45 text-sm font-semibold transition-[background-color,scale] hover:bg-black/70 active:scale-95 aria-pressed:bg-white aria-pressed:text-black ${ring}`}
       {...props}
     />
   );
@@ -42,7 +42,7 @@ export function Showroom() {
   const switchesRef = useRef<HTMLDivElement>(null);
   const carRef = useRef<Scene | null>(null);
   const [loaded, setLoaded] = useState(0); // from 0 to 1, or -1 when it failed
-  const [news, setNews] = useState<News>({ on: false, seat: false, driving: false, speed: 0, rpm: 0, gear: "P", lever: "P", manual: false, say: "" });
+  const [news, setNews] = useState<News>({ on: false, seat: false, driving: false, speed: 0, rpm: 0, gear: "P", lever: "P", manual: false, say: "", lamps: true, turn: 0, hazard: false, playing: false, song: "", near: false });
   const [wheel, setWheel] = useState(false); // the driving controls are out
   const [muted, setMuted] = useState(false);
   const [paint, setPaint] = useState(0);
@@ -99,6 +99,34 @@ export function Showroom() {
           </Button>
         </header>
 
+        {ready && (
+          <div className="absolute top-20 left-5 flex flex-col items-start gap-1 sm:top-8 sm:right-8 sm:left-auto sm:items-end">
+            <div role="group" aria-label="Lights" className="flex gap-1">
+              <Gear aria-label="Left turn signal" title="Left turn signal (Z)" aria-pressed={news.turn === 1} onClick={() => carRef.current?.flip("left")}>
+                ←
+              </Gear>
+              <Gear wide title="Headlights (L)" aria-pressed={news.lamps} onClick={() => carRef.current?.flip("lamps")}>
+                Headlights
+              </Gear>
+              <Gear wide title="Hazard lights" aria-pressed={news.hazard} onClick={() => carRef.current?.flip("hazard")}>
+                Hazard
+              </Gear>
+              <Gear aria-label="Right turn signal" title="Right turn signal (X)" aria-pressed={news.turn === -1} onClick={() => carRef.current?.flip("right")}>
+                →
+              </Gear>
+            </div>
+            <div role="group" aria-label="Music" className="flex items-center gap-1">
+              {news.playing && <span className="mr-2 max-w-40 truncate text-sm text-white/85">{news.song}</span>}
+              <Gear wide title="Music (B)" aria-pressed={news.playing} onClick={() => carRef.current?.music.toggle()}>
+                Music
+              </Gear>
+              <Gear wide title="Next song (N)" onClick={() => carRef.current?.music.skip(1)}>
+                Next
+              </Gear>
+            </div>
+          </div>
+        )}
+
         {loaded < 1 && (
           <div role="status" className="flex flex-col items-start gap-3">
             {loaded < 0 ? (
@@ -125,7 +153,7 @@ export function Showroom() {
               <>
                 <div>
                   <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">Get in and drive</h1>
-                  <p className="mt-2 max-w-sm text-sm leading-relaxed text-white/85">Drag to look around, open the doors, and sit down behind the wheel.</p>
+                  <p className="mt-2 max-w-sm text-sm leading-relaxed text-white/85">Drag to look around, open the doors, the bonnet and the engine lid, and sit down behind the wheel.</p>
                 </div>
                 <fieldset className="flex items-center gap-1">
                   <legend className="sr-only">Paint</legend>
@@ -203,7 +231,7 @@ export function Showroom() {
               {news.say || (news.on && news.lever === "P" ? "Press D to drive" : "")}
             </p>
             <p className="max-w-md text-sm leading-relaxed text-white/85 pointer-coarse:hidden">
-              P is park, D is drive, M is manual, V changes the view. W to go, A and D to steer, F gear up, C gear down. S brakes; keep it held at 0 to reverse.
+              P is park, D is drive, M is manual, V changes the view. W to go, A and D to steer, F gear up, C gear down. S brakes; keep it held at 0 to reverse. L is headlights, Z and X the turn signals, B music.
             </p>
             <div className="hidden w-full justify-between gap-2 pointer-coarse:flex">
               {[PEDALS.slice(0, 2), PEDALS.slice(2)].map((pair) => (

@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { shown, type Car } from "./drive";
+import type { Playing } from "./music";
 
 const { sin, cos, abs, max, floor, round, PI } = Math;
 
@@ -7,7 +8,7 @@ const { sin, cos, abs, max, floor, round, PI } = Math;
 export const START: THREE.Vector3Tuple = [0.594, 0.655, 0.392];
 
 const FONT = "600 %px system-ui, sans-serif";
-function drawing(width: number, height: number, paint: (c: CanvasRenderingContext2D, text: (words: string, x: number, y: number, size: number, color?: string) => void) => void) {
+export function drawing(width: number, height: number, paint: (c: CanvasRenderingContext2D, text: (words: string, x: number, y: number, size: number, color?: string) => void) => void) {
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
@@ -36,7 +37,23 @@ export const MODES = [
   { name: "TRACK", glow: 0x4a80ff },
 ];
 // What the switches have done so far.
-export type State = { on: boolean; hazard: boolean; light: boolean; mode: number; page: number; doors: [boolean, boolean] };
+// doors: left, right, the boot in the front and the engine lid. turn: the signal that is on, 1 is left and -1 right.
+export type State = { on: boolean; hazard: boolean; light: boolean; lamps: boolean; turn: -1 | 0 | 1; mode: number; page: number; near: boolean; doors: boolean[] };
+// What the trip computer counts, in metres, seconds and metres a second.
+export type Trip = { far: number; time: number; top: number };
+
+export const PAGES = ["Map", "Music", "Car", "Trip"];
+export const CLOSED = ["Left door", "Right door", "Front boot", "Engine lid"];
+// Where things on the screen in the middle can be touched, in its own pixels.
+const WIDE = 2048,
+  HIGH = 636;
+export const TOUCH = {
+  tab: (i: number) => [165, 80 + i * 159] as const,
+  close: [1958, 84] as const,
+  music: { back: [930, 500], play: [1120, 500], next: [1310, 500], add: [1660, 500] } as const,
+  tile: (i: number) => [560 + (i % 4) * 380, i < 4 ? 215 : 475] as const,
+};
+const clock = (seconds: number) => `${floor(seconds / 60)}:${String(floor(seconds % 60)).padStart(2, "0")}`;
 
 // The rev counter runs from 0 to 10, clockwise from the lower left.
 const dial = (thousands: number) => PI * 0.75 + (thousands / 10) * PI * 1.5;
@@ -67,7 +84,7 @@ export function makeKnob() {
 }
 
 // The rev counter and the screen in the middle, laid over the model's own.
-export function makeDash(state: State) {
+export function makeDash(state: State, song: () => Playing, trip: () => Trip) {
   const group = new THREE.Group();
   const put = (object: THREE.Object3D, at: THREE.Vector3Tuple, tilt: number) => {
     object.position.set(...at);
@@ -123,97 +140,203 @@ export function makeDash(state: State) {
   reading.position.set(0, -0.0295, 0.0006);
   gauge.add(needle, cap, reading);
   // The arrows of the turn signals.
-  const arrows = new THREE.MeshBasicMaterial({ color: 0x23e05a });
-  for (const side of [0, PI]) {
-    const arrow = new THREE.Mesh(new THREE.CircleGeometry(0.0055, 3), arrows);
+  const arrows = [0, PI].map((side) => {
+    const arrow = new THREE.Mesh(new THREE.CircleGeometry(0.0055, 3), new THREE.MeshBasicMaterial());
     arrow.rotation.z = side;
     arrow.position.set(side ? -0.0195 : 0.0195, -0.0265, 0.0012);
     gauge.add(arrow);
-  }
+    return arrow.material; // right, left
+  });
   put(gauge, [0.339, 0.7905, 0.4815], 0.1);
 
-  const screen = drawing(2048, 636, (c, text) => {
+  const GREY = "#9aa3ad",
+    RED = "#ff4a44";
+  const pages: ((c: CanvasRenderingContext2D, text: (words: string, x: number, y: number, size: number, color?: string) => void) => void)[] = [
+    // The map is a picture: this road is nowhere. Only the metres to the turn are counted down.
+    (c, text) => {
+      c.save();
+      c.beginPath();
+      c.rect(1000, 0, 1048, 636);
+      c.clip();
+      c.fillStyle = "#121822";
+      c.fillRect(1000, 0, 1048, 636);
+      c.fillStyle = "#10261d";
+      c.beginPath();
+      c.ellipse(1800, 150, 230, 130, 0.3, 0, 7);
+      c.fill();
+      c.strokeStyle = "#2a3443";
+      c.lineWidth = 12;
+      for (let i = -4; i < 14; i++) {
+        c.beginPath();
+        c.moveTo(1000 + i * 105, 0);
+        c.lineTo(920 + i * 120, 636);
+        c.moveTo(1000, i * 92 + 30);
+        c.lineTo(2048, i * 92 - 80);
+        c.stroke();
+      }
+      c.lineCap = c.lineJoin = "round";
+      for (const [color, width] of [["#0b0e13", 44], ["#e4141c", 26]] as const) {
+        c.strokeStyle = color;
+        c.lineWidth = width;
+        c.beginPath();
+        c.moveTo(1410, 700);
+        c.bezierCurveTo(1420, 520, 1430, 470, 1436, 390);
+        c.bezierCurveTo(1450, 250, 1600, 330, 1650, 220);
+        c.bezierCurveTo(1690, 130, 1810, 150, 1940, 60);
+        c.stroke();
+      }
+      c.fillStyle = "#fff";
+      c.beginPath();
+      c.moveTo(1424, 440);
+      c.lineTo(1460, 530);
+      c.lineTo(1420, 508);
+      c.lineTo(1380, 526);
+      c.fill();
+      text("Porscheplatz", 1500, 470, 40, "#c3cad3");
+      text("Schwieberdinger Str.", 1090, 300, 40, "#c3cad3");
+      c.restore();
+      c.strokeStyle = "#fff";
+      c.lineWidth = 22;
+      c.beginPath();
+      c.moveTo(400, 200);
+      c.lineTo(400, 130);
+      c.arcTo(400, 96, 434, 96, 34);
+      c.lineTo(500, 96);
+      c.moveTo(466, 54);
+      c.lineTo(508, 96);
+      c.lineTo(466, 138);
+      c.stroke();
+      const left = 1200 - (trip().far % 1200);
+      text(`${max(10, round(left / 10) * 10)} m`, 560, 125, 100);
+      text("Turn right", 390, 262, 56, "#c3cad3");
+      text("Porsche Museum", 390, 395, 64);
+      text("Stuttgart-Zuffenhausen", 390, 468, 48, GREY);
+      text("8 min", 390, 560, 64, RED);
+    },
+    (c, text) => {
+      const { title, artist, number, of, playing, at, long } = song();
+      // The sleeve: a record, in a colour of its own for every song.
+      const hue = (number * 77) % 360;
+      c.fillStyle = `hsl(${hue} 65% 26%)`;
+      c.fillRect(400, 70, 350, 350);
+      for (let i = 0; i < 5; i++) {
+        c.strokeStyle = `hsl(${hue + 30} 80% ${40 + i * 7}%)`;
+        c.lineWidth = 9;
+        c.beginPath();
+        c.arc(575, 245, 145 - i * 28, 0, 7);
+        c.stroke();
+      }
+      // A long name is cut, not squeezed.
+      const short = (words: string, most: number) => (words.length > most ? `${words.slice(0, most - 1)}…` : words);
+      text(short(title, 22), 810, 115, 92);
+      text(short(artist, 34), 810, 205, 54, GREY);
+      c.fillStyle = "#2a3443";
+      c.fillRect(810, 300, 1080, 12);
+      c.fillStyle = "#ff4a44";
+      c.fillRect(810, 300, long ? (1080 * at) / long : 0, 12);
+      text(clock(at), 810, 356, 44, GREY);
+      c.textAlign = "right";
+      text(long ? clock(long) : playing ? "Loading" : "", 1890, 356, 44, GREY);
+      text(`${number} of ${of}`, 1890, 205, 44, GREY);
+      c.textAlign = "center";
+      const { back, play, next, add } = TOUCH.music;
+      c.fillStyle = "#fff";
+      c.beginPath();
+      c.arc(play[0], play[1], 78, 0, 7);
+      c.fill();
+      c.fillStyle = "#0b0e13";
+      if (playing) for (const x of [-26, 8]) c.fillRect(play[0] + x, play[1] - 32, 18, 64);
+      else {
+        c.beginPath();
+        c.moveTo(play[0] - 22, play[1] - 36);
+        c.lineTo(play[0] + 38, play[1]);
+        c.lineTo(play[0] - 22, play[1] + 36);
+        c.fill();
+      }
+      c.fillStyle = "#fff";
+      for (const [[x, y], way] of [[back, -1], [next, 1]] as const) {
+        c.beginPath();
+        c.moveTo(x - way * 28, y - 32);
+        c.lineTo(x + way * 20, y);
+        c.lineTo(x - way * 28, y + 32);
+        c.fill();
+        c.fillRect(x + way * 26 - 5, y - 32, 10, 64);
+      }
+      c.fillStyle = "#1b222d";
+      c.beginPath();
+      c.roundRect(add[0] - 220, add[1] - 58, 440, 116, 58);
+      c.fill();
+      text("Add your songs", add[0], add[1] + 2, 50);
+    },
+    (c, text) => {
+      const { lamps, hazard, turn, doors } = state;
+      const tiles: [string, string, boolean][] = [
+        ["Headlights", lamps ? "On" : "Off", lamps],
+        ["Left signal", turn === 1 ? "On" : "Off", turn === 1],
+        ["Right signal", turn === -1 ? "On" : "Off", turn === -1],
+        ["Hazards", hazard ? "On" : "Off", hazard],
+        ...CLOSED.map((name, i): [string, string, boolean] => [name, doors[i] ? "Open" : "Closed", doors[i]]),
+      ];
+      text("My 911", 390, 48, 50, GREY);
+      tiles.forEach(([name, value, lit], i) => {
+        const [x, y] = TOUCH.tile(i);
+        c.fillStyle = lit ? "#a30409" : "#1b222d";
+        c.beginPath();
+        c.roundRect(x - 178, y - 118, 356, 236, 28);
+        c.fill();
+        text(name, x - 148, y - 48, 50, lit ? "#fff" : "#c3cad3");
+        text(value, x - 148, y + 48, 66);
+      });
+    },
+    (c, text) => {
+      const { far, time, top } = trip();
+      const rows = [
+        ["Distance", `${(far / 1000).toFixed(1)} km`],
+        ["Driving time", clock(time)],
+        ["Average", `${time > 1 ? round((far / time) * 3.6) : 0} km/h`],
+        ["Top speed", `${round(top * 3.6)} km/h`],
+      ];
+      text("Since start", 390, 60, 50, GREY);
+      rows.forEach(([name, value], i) => {
+        const x = i % 2 ? 1220 : 390,
+          y = i < 2 ? 190 : 420;
+        text(name, x, y, 54, GREY);
+        text(value, x, y + 92, 104);
+      });
+    },
+  ];
+  const screen = drawing(WIDE, HIGH, (c, text) => {
     c.fillStyle = "#0b0e13";
-    c.fillRect(0, 0, 2048, 636);
-    if (state.page) {
-      const row = (name: string, value: string, i: number, lit: boolean) => {
-        const x = i % 2 ? 1110 : 110,
-          y = 230 + floor(i / 2) * 150;
-        text(name, x, y, 58, "#9aa3ad");
-        text(value, x + 420, y, 72, lit ? "#ff4a44" : "#fff");
-      };
-      text("My 911", 110, 95, 84);
-      row("Engine", state.on ? "Running" : "Off", 0, state.on);
-      row("Mode", MODES[state.mode].name[0] + MODES[state.mode].name.slice(1).toLowerCase(), 1, false);
-      row("Left door", state.doors[0] ? "Open" : "Closed", 2, state.doors[0]);
-      row("Right door", state.doors[1] ? "Open" : "Closed", 3, state.doors[1]);
-      row("Hazards", state.hazard ? "On" : "Off", 4, state.hazard);
-      row("Cabin light", state.light ? "On" : "Off", 5, false);
-      return;
-    }
-    // A map: side streets, the main road, the way to go.
+    c.fillRect(0, 0, WIDE, HIGH);
     c.save();
-    c.beginPath();
-    c.rect(620, 0, 860, 636);
-    c.clip();
-    c.fillStyle = "#121822";
-    c.fillRect(620, 0, 860, 636);
-    c.fillStyle = "#10261d";
-    c.beginPath();
-    c.ellipse(1330, 130, 210, 130, 0.3, 0, 7);
-    c.fill();
-    c.strokeStyle = "#2a3443";
-    c.lineWidth = 12;
-    for (let i = -4; i < 12; i++) {
-      c.beginPath();
-      c.moveTo(620 + i * 105, 0);
-      c.lineTo(540 + i * 120, 636);
-      c.moveTo(620, i * 92 + 30);
-      c.lineTo(1480, i * 92 - 60);
-      c.stroke();
-    }
-    c.lineCap = c.lineJoin = "round";
-    for (const [color, width] of [["#0b0e13", 44], ["#e4141c", 26]] as const) {
-      c.strokeStyle = color;
-      c.lineWidth = width;
-      c.beginPath();
-      c.moveTo(990, 700);
-      c.bezierCurveTo(1000, 520, 1010, 470, 1016, 390);
-      c.bezierCurveTo(1030, 250, 1180, 330, 1230, 220);
-      c.bezierCurveTo(1270, 130, 1390, 150, 1520, 60);
-      c.stroke();
-    }
-    c.fillStyle = "#fff";
-    c.beginPath();
-    c.moveTo(1004, 440);
-    c.lineTo(1040, 530);
-    c.lineTo(1000, 508);
-    c.lineTo(960, 526);
-    c.fill();
+    pages[state.page](c, text);
     c.restore();
-    c.strokeStyle = "#fff";
-    c.lineWidth = 26;
+    PAGES.forEach((name, i) => {
+      const [x, y] = TOUCH.tab(i);
+      c.fillStyle = i === state.page ? "#a30409" : "#141a23";
+      c.fillRect(0, y - 79.5, 330, 157);
+      c.textAlign = "center";
+      text(name, x, y, 60, i === state.page ? "#fff" : "#c3cad3");
+    });
+    // Only of use while the screen is looked at from close by.
+    if (!state.near) return;
+    const [x, y] = TOUCH.close;
+    c.fillStyle = "#1b222d";
     c.beginPath();
-    c.moveTo(110, 250);
-    c.lineTo(110, 170);
-    c.arcTo(110, 130, 150, 130, 40);
-    c.lineTo(225, 130);
-    c.moveTo(185, 80);
-    c.lineTo(235, 130);
-    c.lineTo(185, 180);
+    c.arc(x, y, 58, 0, 7);
+    c.fill();
+    c.strokeStyle = "#fff";
+    c.lineWidth = 12;
+    c.beginPath();
+    for (const way of [-1, 1]) {
+      c.moveTo(x - 20, y - 20 * way);
+      c.lineTo(x + 20, y + 20 * way);
+    }
     c.stroke();
-    text("300 m", 290, 165, 104);
-    text("Turn right", 90, 330, 60, "#c3cad3");
-    text("Track entrance", 90, 412, 60, "#c3cad3");
-    text("8 min", 90, 540, 72, "#ff4a44");
-    text("Oil", 1550, 110, 50, "#9aa3ad");
-    text("90 °C", 1550, 180, 84);
-    text("Tyres", 1550, 310, 50, "#9aa3ad");
-    text("2.1 bar", 1550, 380, 84);
-    text("Outside", 1550, 500, 50, "#9aa3ad");
-    text("11 °C", 1550, 566, 70);
   });
-  put(new THREE.Mesh(new THREE.PlaneGeometry(0.271, 0.0842), screen), [-0.0225, 0.746, 0.4545], 0.08);
+  const panel = new THREE.Mesh(new THREE.PlaneGeometry(0.271, 0.0842), screen);
+  put(panel, [-0.0225, 0.746, 0.4545], 0.08);
+  panel.updateMatrixWorld();
 
   const start = new THREE.Group();
   const metal = new THREE.MeshStandardMaterial({ color: 0x9aa2ac, metalness: 1, roughness: 0.32 });
@@ -252,6 +375,9 @@ export function makeDash(state: State) {
 
   return {
     group,
+    // Where a point of the screen is in the car.
+    spot: ([x, y]: readonly [number, number]) => panel.localToWorld(new THREE.Vector3((x / WIDE - 0.5) * 0.271, (0.5 - y / HIGH) * 0.0842, 0)).toArray(),
+    screen: screen.redraw,
     redraw() {
       face.redraw();
       screen.redraw();
@@ -266,9 +392,9 @@ export function makeDash(state: State) {
       speed = nowSpeed;
       readout.redraw();
     },
-    set(rpm: number, awake: number, inside: number, blink: boolean, pressed: boolean, time: number) {
+    set(rpm: number, awake: number, inside: number, blink: { left: boolean; right: boolean }, pressed: boolean, time: number) {
       const { on } = state;
-      arrows.color.setRGB(0.02, blink ? 0.75 : 0.03, blink ? 0.12 : 0.02);
+      [blink.right, blink.left].forEach((lit, i) => arrows[i].color.setRGB(0.02, lit ? 0.75 : 0.03, lit ? 0.12 : 0.02));
       // Before the start it breathes, so that it is found; then it stays red.
       halo.material.color.setRGB(on ? 1 : 0.55 + 0.35 * sin(time * 2.6), on ? 0.03 : 0.02, 0.015);
       push.material.color.setScalar(on ? 1 : 0.8);

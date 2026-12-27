@@ -20,8 +20,15 @@ for (const mesh of root.listMeshes()) for (const p of mesh.listPrimitives()) {
 // The doors: every separate piece of the car that lies within them is cut out of its mesh and gets a hinge.
 const HINGE = [0.785, 0.5, 0.665];
 const doors = { DOOR_LEFT: [], DOOR_RIGHT: [] };
-// Cut out the same way: the gear lever with its boot, and the two paddles behind the steering wheel.
-const cuts = { ...doors, SHIFTER: [], PADDLE_LEFT: [], PADDLE_RIGHT: [] };
+// Cut out the same way: the gear lever with its boot, the two paddles behind the steering wheel, the bonnet, and the engine lid with the wing on it.
+const cuts = { ...doors, SHIFTER: [], PADDLE_LEFT: [], PADDLE_RIGHT: [], LID_FRONT: [], LID_BACK: [] };
+function lidOf(name, [x0, y0, z0, x1, y1, z1]) {
+  if (!/^(EXT_|ext_)/.test(name)) return;
+  if (y0 > 0.72 && z1 < -1.55) return "LID_BACK";
+  if (/^(ext_Body_hood|EXT_BADGE_PORSCHE_0|EXT_PLASTIC_GLOSS_2)$/.test(name)) return "LID_FRONT";
+  if (name === "EXT_CARBON_0" && x0 < -0.7 && x1 > 0.7 && y0 > 0.5 && y1 < 0.9 && z0 > 0.7) return "LID_FRONT";
+  if (name === "EXT_PLASTIC_GLOSS_5" && Math.max(-x0, x1) < 0.42 && y0 > 0.6 && z0 > 1.4 && z1 < 1.95) return "LID_FRONT"; // the edges of its air outlets
+}
 const isLever = ([x0, y0, z0, x1, y1, z1]) => x0 > -0.043 && x1 < 0.043 && y0 > 0.51 && y1 > 0.57 && y1 < 0.66 && z0 > 0.2 && z1 < 0.32;
 function isDoor(name, b, tris) {
   const [x0, y0, z0, x1, y1, z1] = b; // with x counted away from the middle
@@ -47,7 +54,7 @@ for (const node of root.listNodes()) {
     const boxes = new Map();
     for (let i = 0; i < count; i++) { const r = f(I(i)); let b = boxes.get(r); if (!b) boxes.set(r, (b = [1e9, 1e9, 1e9, -1e9, -1e9, -1e9])); for (let j = 0; j < 3; j++) { b[j] = Math.min(b[j], P[I(i) * 3 + j]); b[j + 3] = Math.max(b[j + 3], P[I(i) * 3 + j]); } }
     const where = new Map();
-    for (const [r, b] of boxes) { if (paddles) { where.set(r, b[0] > 0.34 ? "PADDLE_LEFT" : "PADDLE_RIGHT"); continue; } if (isLever(b)) { where.set(r, "SHIFTER"); continue; } const left = b[0] > 0; const c = left ? b : [-b[3], b[1], b[2], -b[0], b[4], b[5]]; if (isDoor(node.getName(), c)) where.set(r, left ? "DOOR_LEFT" : "DOOR_RIGHT"); }
+    for (const [r, b] of boxes) { if (paddles) { where.set(r, b[0] > 0.34 ? "PADDLE_LEFT" : "PADDLE_RIGHT"); continue; } if (isLever(b)) { where.set(r, "SHIFTER"); continue; } const lid = lidOf(node.getName(), b); if (lid) { where.set(r, lid); continue; } const left = b[0] > 0; const c = left ? b : [-b[3], b[1], b[2], -b[0], b[4], b[5]]; if (isDoor(node.getName(), c)) where.set(r, left ? "DOOR_LEFT" : "DOOR_RIGHT"); }
     if (!where.size) continue;
     const keep = [], out = Object.fromEntries(Object.keys(cuts).map((name) => [name, []]));
     for (let i = 0; i < count; i += 3) (out[where.get(f(I(i)))] ?? keep).push(I(i), I(i + 1), I(i + 2));
@@ -79,10 +86,11 @@ for (const node of root.listNodes()) {
     if (keep.length) p.setIndices(indices(keep)); else p.dispose();
   }
 }
-// The turn signals blink on their own.
+// The turn signals blink on their own, each side by itself.
 for (const node of root.listNodes()) if (/^EXT_[HT]L_TURN/.test(node.getName())) for (const p of node.getMesh().listPrimitives()) {
-  let lamp = root.listMaterials().find((o) => o.getName() === "BLINKER");
-  if (!lamp) lamp = p.getMaterial().clone().setName("BLINKER").setEmissiveFactor([1, 0.3, 0]);
+  const name = /_L[FR]$/.test(node.getName()) ? "BLINKER_LEFT" : "BLINKER_RIGHT";
+  let lamp = root.listMaterials().find((o) => o.getName() === name);
+  if (!lamp) lamp = p.getMaterial().clone().setName(name).setEmissiveFactor([1, name === "BLINKER_LEFT" ? 0.3 : 0.31, 0]); // two alike would be merged
   p.setMaterial(lamp);
 }
 // The steering wheel, the wheels and the front brake calipers keep pivots of their own, so that they can turn.
@@ -95,7 +103,7 @@ const plans = Object.entries(PIVOTS).map(([name, from]) => {
 });
 for (const side in doors) plans.push({ name: side, parts: doors[side], at: side === "DOOR_LEFT" ? HINGE : [-HINGE[0], HINGE[1], HINGE[2]], turn: [0, 0, 0, 1] });
 // The lever leans from the foot of its boot. The paddles move with the steering wheel; the page hangs them on it.
-for (const [name, at] of [["SHIFTER", [0, 0.525, 0.25]], ["PADDLE_LEFT", [0.427, 0.74, 0.316]], ["PADDLE_RIGHT", [0.253, 0.74, 0.316]]]) plans.push({ name, parts: cuts[name], at, turn: [0, 0, 0, 1] });
+for (const [name, at] of [["SHIFTER", [0, 0.525, 0.25]], ["PADDLE_LEFT", [0.427, 0.74, 0.316]], ["PADDLE_RIGHT", [0.253, 0.74, 0.316]], ["LID_FRONT", [0, 0.84, 0.88]], ["LID_BACK", [0, 0.94, -1.6]]]) plans.push({ name, parts: cuts[name], at, turn: [0, 0, 0, 1] });
 await doc.transform(dedup(), flatten());
 for (const { name, parts, at, turn } of plans) {
   const pivot = doc.createNode(name).setTranslation(at).setRotation(turn); scene.addChild(pivot);

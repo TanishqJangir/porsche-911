@@ -149,7 +149,8 @@ export function dress(material: THREE.MeshPhysicalMaterial, uniforms: Uniforms) 
     case "EXT_CHROME":
       material.color.set(0x15171a);
       break;
-    case "BLINKER": // the turn signals
+    case "BLINKER_LEFT": // the turn signals
+    case "BLINKER_RIGHT":
       material.emissive.set(0xff5a00);
       material.emissiveIntensity = 0;
       break;

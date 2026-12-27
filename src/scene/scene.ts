@@ -3,9 +3,11 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import { makeEnvironment, numberTexture } from "./backdrop";
-import { makeDash, makeKnob, MODES, START, type State } from "./dash";
+import { makeBays } from "./bays";
+import { CLOSED, makeDash, makeKnob, MODES, PAGES, START, TOUCH, type State } from "./dash";
 import { bend, change, grip as hold, LOCK, makeCar, park, select, shown, step as advance, tip, TOP, TYRES, type Lever } from "./drive";
 import { dress } from "./materials";
+import { makeMusic } from "./music";
 import { PAINTS } from "./paints";
 import { COVER, FINISH, makeUniforms, NUMBER, PLACE, SKY } from "./shaders";
 import { makeEngine } from "./sound";
@@ -13,12 +15,14 @@ import { makeWorld } from "./world";
 
 // "Porsche 911 Gt3 Rs" by musiss (sketchfab.com), CC Attribution. Made smaller for the web. Keep this credit.
 const MODEL = "/car.glb";
-const SIZE = 5062756; // its bytes, for the loading bar
+const SIZE = 5096156; // its bytes, for the loading bar
 
-const { sin, cos, tan, exp, min, max, sqrt, abs, hypot, atan2, round, PI } = Math;
+const { sin, cos, tan, atan, exp, min, max, sqrt, abs, hypot, atan2, round, PI } = Math;
 const MIDDLE = -0.3; // halfway between the bumpers, on z
 const SEAT = [0.31, 0.91, -0.38]; // the driver's eyes
 const TAIL = [0, 0.86, -2.62]; // the reversing camera: from the seat, the roll cage hides the road behind
+// The screen in the middle, seen from the driver's eyes: which way, and how wide the view is when leaning in to it.
+const SCREEN = { yaw: -0.36, pitch: -0.05, wide: 0.6 };
 const WIDE = 1.1; // how far a door opens, in radians
 
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -29,7 +33,7 @@ const ease = (from: number, to: number, x: number) => {
 
 export type Pedal = "gas" | "back" | "brake" | "left" | "right";
 // What the page around the scene wants to know.
-export type News = { on: boolean; seat: boolean; driving: boolean; speed: number; rpm: number; gear: string; lever: Lever; manual: boolean; say: string };
+export type News = { on: boolean; seat: boolean; driving: boolean; speed: number; rpm: number; gear: string; lever: Lever; manual: boolean; say: string; lamps: boolean; turn: number; hazard: boolean; playing: boolean; song: string; near: boolean };
 type Hooks = { loading: (part: number) => void; news: (news: News) => void };
 export type Scene = ReturnType<typeof mountCar>;
 
@@ -85,9 +89,20 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
   flat.add(finish);
 
   const engine = makeEngine();
-  const state: State = { on: false, hazard: false, light: false, mode: 0, page: 0, doors: [false, false] };
-  const dash = makeDash(state);
+  const state: State = { on: false, hazard: false, light: false, lamps: true, turn: 0, mode: 0, page: 0, near: false, doors: [false, false, false, false] };
+  let trip = { far: 0, time: 0, top: 0 };
+  const music = makeMusic(() => {
+    if (gone) return;
+    dash.screen();
+    tell();
+    if (calm.matches) draw();
+  });
+  const dash = makeDash(state, music.read, () => trip);
+  const bays = makeBays();
   let awake = 0.35, // how bright the instruments are
+    beam = 1, // the car's own lights, from off to on
+    drawn = 0, // when the screen was last drawn
+    gaze = 0, // from looking over the road (0) to leaning in to the screen (1)
     blink = false,
     seat = false,
     sized = false, // for which of the two the picture has its size
@@ -114,10 +129,12 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
   const straight = new THREE.Quaternion(); // the steering wheel at rest
   const upright = new THREE.Matrix4(); // from the world to the resting steering wheel
   const lamps: THREE.MeshPhysicalMaterial[] = [];
-  let blinkers: THREE.MeshPhysicalMaterial | undefined, dome: THREE.MeshPhysicalMaterial | undefined;
+  const blinkers: Record<string, THREE.MeshPhysicalMaterial> = {};
+  let dome: THREE.MeshPhysicalMaterial | undefined;
   const coats: { color: THREE.Color; coat: "body" | "accent" }[] = [];
   const coat = { body: new THREE.Color(PAINTS[0].body), accent: new THREE.Color(PAINTS[0].accent) };
-  const doors: { hinge: THREE.Object3D; side: number; angle: number }[] = [];
+  // The two lids are doors too, with a side of 0: they swing up, and a little away from the car.
+  const doors: { hinge: THREE.Object3D; side: number; angle: number; rest: THREE.Vector3; up: THREE.Vector3 }[] = [];
   const calm = matchMedia("(prefers-reduced-motion: reduce)");
   let gone = false,
     ready = false,
@@ -156,7 +173,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
         dress(material, uniforms);
         if (material.userData.coat) coats.push({ color: material.color, coat: material.userData.coat });
         if (material.userData.lamp) lamps.push(material);
-        if (material.name === "BLINKER") blinkers = material;
+        if (material.name.startsWith("BLINKER")) blinkers[material.name] = material;
         if (material.name === "INT_DOMELIGHT") dome = material;
         if (material.name === "EXT_WINDOW") windows = material;
         if (material.map) material.map.anisotropy = 8;
@@ -182,11 +199,11 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
           paddles.push({ plate, rest: plate.position.clone(), pulled: 0 });
         }
       }
-      for (const [name, side] of [["DOOR_LEFT", 1], ["DOOR_RIGHT", -1]] as const) {
+      for (const [name, side, up] of [["DOOR_LEFT", 1, [0, 0, 0]], ["DOOR_RIGHT", -1, [0, 0, 0]], ["LID_FRONT", 0, [-0.85, 0.07, 0.1]], ["LID_BACK", 0, [0.72, 0.03, 0]]] as const) {
         const hinge = car.getObjectByName(name);
-        if (hinge) doors.push({ hinge, side, angle: 0 });
+        if (hinge) doors.push({ hinge, side, angle: 0, rest: hinge.position.clone(), up: new THREE.Vector3(...up) });
       }
-      scene.add(car, dash.group);
+      scene.add(car, dash.group, bays.front, bays.back);
       addSwitches();
       await renderer.compileAsync(scene, camera); // so the first frame does not stall
       if (gone) return;
@@ -241,13 +258,20 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
         park(drive); // nobody drives with an open door
       }
       if (calm.matches) doors[i].angle = state.doors[i] ? WIDE : 0;
+      dash.redraw();
+      for (const each of all) label(each);
     };
-    doors.forEach(({ hinge, side }, i) => {
+    const [left, right, ...lids] = doors;
+    // Clicked on the car itself: the bonnet from the front, the lid with the wing from the back.
+    lids.forEach(({ hinge }, i) =>
+      addSwitch(i ? [0, 0.84, -1.9] : [0, 0.76, 1.4], i ? 0.32 : 0.36, () => `${state.doors[i + 2] ? "Close" : "Open"} the ${CLOSED[i + 2].toLowerCase()}`, swing(i + 2), () => way < 0.1 && abs(drive.v) < 1 && (camera.position.z - MIDDLE) * (i ? -1 : 1) > 0.6, hinge),
+    );
+    [left, right].forEach(({ hinge, side }, i) => {
       const name = () => `${state.doors[i] ? "Close" : "Open"} the ${i ? "right" : "left"} door`;
       addSwitch([side * 0.88, 0.52, 0.08], 0.44, name, swing(i), () => way < 0.1 && abs(drive.v) < 1 && camera.position.x * side > 0.9, hinge);
     });
     start = addSwitch(START, 0.024, () => `${state.on ? "Stop" : "Start"} the engine`, () => turnKey(!state.on));
-    doors.forEach(({ hinge, side }, i) => {
+    [left, right].forEach(({ hinge, side }, i) => {
       addSwitch([side * 0.655, 0.762, 0.195], 0.035, () => `${state.doors[i] ? "Close" : "Open"} the ${i ? "right" : "left"} door`, swing(i), () => seat && abs(drive.v) < 1, hinge);
       // The handle of an open door is out of sight: its front corner will do.
       addSwitch([side * 0.69, 0.62, 0.42], 0.1, () => `Close the ${i ? "right" : "left"} door`, swing(i), () => seat && state.doors[i], hinge);
@@ -268,9 +292,46 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     };
     const mode = () => `Drive mode: ${MODES[state.mode].name.toLowerCase()}`;
     addSwitch([0.252, 0.678, 0.236], 0.022, mode, toggle(() => (state.mode = (state.mode + 1) % MODES.length)), () => seat, column);
-    addSwitch([0.044, 0.669, 0.4], 0.017, () => `Turn the hazard lights ${state.hazard ? "off" : "on"}`, toggle(() => (state.hazard = !state.hazard)));
-    addSwitch([-0.0225, 0.746, 0.4545], 0.05, () => `Show ${state.page ? "the map" : "the car"} on the screen`, toggle(() => (state.page = 1 - state.page)));
+    addSwitch([-0.02, 0.669, 0.4], 0.017, () => `Turn the hazard lights ${state.hazard ? "off" : "on"}`, () => flip("hazard"));
+    // The screen: one click leans in to it, and then it is a touch screen.
+    addSwitch([-0.0225, 0.746, 0.4545], 0.05, () => "Use the screen", () => look(true), () => seat && !state.near && around < 0.5);
+    const touch = (at: readonly [number, number], size: number, name: () => string, use: () => void, near = () => true) => addSwitch(dash.spot(at), size * 1.32e-4, name, use, () => seat && gaze > 0.6 && near());
+    PAGES.forEach((name, i) => touch(TOUCH.tab(i), 75, () => name, toggle(() => (state.page = i))));
+    touch(TOUCH.close, 60, () => "Look at the road again", () => look(false));
+    const onMusic = () => state.page === 1,
+      onCar = () => state.page === 2;
+    touch(TOUCH.music.back, 75, () => "Previous song", () => music.skip(-1), onMusic);
+    touch(TOUCH.music.play, 80, () => (music.read().playing ? "Pause" : "Play"), music.toggle, onMusic);
+    touch(TOUCH.music.next, 75, () => "Next song", () => music.skip(1), onMusic);
+    touch(TOUCH.music.add, 170, () => "Add your own songs", music.add, onMusic);
+    (["lamps", "left", "right", "hazard"] as const).forEach((what, i) => touch(TOUCH.tile(i), 112, () => LIGHTS[what](), () => flip(what), onCar));
+    CLOSED.forEach((name, i) => touch(TOUCH.tile(i + 4), 112, () => `${state.doors[i] ? "Close" : "Open"} the ${name.toLowerCase()}`, swing(i), () => onCar() && abs(drive.v) < 1));
     addSwitch([0, 1.135, 0.185], 0.06, () => `Turn the cabin light ${state.light ? "off" : "on"}`, toggle(() => (state.light = !state.light)));
+  }
+  const LIGHTS = {
+    lamps: () => `Turn the headlights ${state.lamps ? "off" : "on"}`,
+    left: () => `Left turn signal ${state.turn === 1 ? "off" : "on"}`,
+    right: () => `Right turn signal ${state.turn === -1 ? "off" : "on"}`,
+    hazard: () => `Turn the hazard lights ${state.hazard ? "off" : "on"}`,
+  };
+  function flip(what: keyof typeof LIGHTS) {
+    if (!ready) return;
+    if (what === "left") state.turn = state.turn === 1 ? 0 : 1;
+    else if (what === "right") state.turn = state.turn === -1 ? 0 : -1;
+    else state[what] = !state[what];
+    engine.press();
+    changed();
+  }
+  function look(near: boolean) {
+    if (!ready || state.near === near) return;
+    state.near = near;
+    changed();
+  }
+  function changed() {
+    dash.redraw();
+    for (const each of all) label(each);
+    tell();
+    if (calm.matches && !raf) draw();
   }
   function under(event: { clientX: number; clientY: number }) {
     return all.find(({ button }) => {
@@ -304,14 +365,17 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     if (calm.matches && !raf) play();
   }
   function shut() {
-    if (!state.doors[0] && !state.doors[1]) return;
-    state.doors = [false, false];
+    if (!state.doors.some(Boolean)) return;
+    state.doors.fill(false);
+    if (calm.matches) for (const door of doors) door.angle = 0;
     dash.redraw();
     for (const each of all) label(each);
   }
   function tell() {
-    const pace = abs(drive.v);
-    hooks.news({ on: state.on, seat, driving: pace > 1, speed: round(pace * 3.6), rpm: round(drive.rpm / 100) * 100, gear: shown(drive), lever: drive.lever, manual: drive.manual, say });
+    const pace = abs(drive.v),
+      { playing, title } = music.read(),
+      { lamps, turn, hazard, near } = state;
+    hooks.news({ lamps, turn, hazard, near, playing, song: title, on: state.on, seat, driving: pace > 1, speed: round(pace * 3.6), rpm: round(drive.rpm / 100) * 100, gear: shown(drive), lever: drive.lever, manual: drive.manual, say });
   }
   function speak(words: string) {
     say = words;
@@ -426,8 +490,10 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     const ahead = round((PI - doorAngle) / (2 * PI)) * 2 * PI;
     const tail = around > 0.5,
       seatAt = tail ? TAIL : SEAT;
-    const heading = mix(PI - angle, ahead + lookYaw + (tail ? PI : 0), inside);
-    const pitch = mix(atan2(mix(1.02, 0.93, near_) - height, far), lookPitch - (tail ? 0.24 : 0.14), inside);
+    if (calm.matches) gaze = state.near ? 1 : 0;
+    const close = tail ? 0 : ease(0, 1, gaze) * inside;
+    const heading = mix(PI - angle, ahead + mix(lookYaw, SCREEN.yaw, close) + (tail ? PI : 0), inside);
+    const pitch = mix(atan2(mix(1.02, 0.93, near_) - height, far), mix(lookPitch, SCREEN.pitch, close) - (tail ? 0.24 : 0.14), inside);
     camera.position.set(mix(-sin(angle) * far, seatAt[0], inside), mix(height, seatAt[1], inside), mix(MIDDLE + cos(angle) * far, seatAt[2], inside));
     // The engine is felt in the seat.
     const shake = calm.matches ? 0 : inside * min(1, drive.rpm / 3500) * 0.0011 + (pace / TOP) * 0.0012;
@@ -438,7 +504,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
       dy = sin(pitch),
       dz = cos(heading) * cos(pitch);
     camera.lookAt(x + dx, y + dy, z + dz);
-    camera.fov = mix(mix(30, 46 + (pace / TOP) * 16, chase), wide < 1 ? 82 : 60, inside);
+    camera.fov = mix(mix(30, 46 + (pace / TOP) * 16, chase), mix(wide < 1 ? 82 : 60, (min(1.1, 2 * atan(tan(SCREEN.wide / 2) / wide * (wide < 1 ? 0.65 : 1))) * 180) / PI, close), inside);
     camera.near = mix(0.1, 0.03, near_);
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
@@ -461,11 +527,22 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     rolls.forEach((roll, i) => roll.rotation.set(drive.roll, i < 2 ? (-shown / LOCK) * TYRES : 0, 0));
     const turns = engine.rpm(drive.rpm);
     engine.drive(turns, drive.gas, pace, inside, state.mode);
-    for (const { hinge, side, angle } of doors) hinge.rotation.y = -side * angle;
-    if (calm.matches) blink = state.hazard;
-    if (blinkers) blinkers.emissiveIntensity = blink ? 7 : 0;
+    music.volume(mix(0.3, 0.9, inside)); // outside, it is heard through the doors
+    doors.forEach(({ hinge, side, angle, rest, up }, i) => {
+      if (side) hinge.rotation.y = -side * angle;
+      else {
+        const open = angle / WIDE;
+        hinge.rotation.x = up.x * open;
+        hinge.position.set(rest.x, rest.y + up.y * open, rest.z + up.z * open);
+        (i === 2 ? bays.front : bays.back).visible = open > 0;
+      }
+    });
+    if (calm.matches) blink = state.hazard || !!state.turn;
+    const flash = { left: blink && (state.hazard || state.turn === 1), right: blink && (state.hazard || state.turn === -1) };
+    if (blinkers.BLINKER_LEFT) blinkers.BLINKER_LEFT.emissiveIntensity = flash.left ? 7 : 0;
+    if (blinkers.BLINKER_RIGHT) blinkers.BLINKER_RIGHT.emissiveIntensity = flash.right ? 7 : 0;
     if (dome) dome.emissiveIntensity = state.light ? 2.5 : 0;
-    dash.set(turns, awake, inside, blink, !!start?.matches(":active"), calm.matches ? 0 : time);
+    dash.set(turns, awake, inside, flash, !!start?.matches(":active"), calm.matches ? 0 : time);
     seat = inside > 0.9;
     placeSwitches();
     // The number stands behind the car, wherever we are, and ahead of the driver.
@@ -519,6 +596,14 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     const wheel = grip !== null ? max(-1, min(1, steerGoal / hold(drive.v))) : side || null;
     advance(drive, { gas: pedals.has("gas") ? 1 : 0, back: pedals.has("back") ? 1 : 0, brake: pedals.has("brake") ? 1 : 0, steer: wheel, hand: grip !== null }, engine.caught(), step);
     const { gas } = drive;
+    const pace = abs(drive.v);
+    if (pace > 0.1) {
+      trip.far += pace * step;
+      trip.time += step;
+      trip.top = max(trip.top, pace);
+    }
+    gaze += ((state.near ? 1 : 0) - gaze) * settle(6);
+    beam += ((state.lamps ? 1 : 0) - beam) * settle(14);
     if (waiting && engine.caught()) waiting();
     if ((lastGas && !gas && drive.rpm > 4800) || (gear && drive.gear > gear && drive.rpm > 6500)) engine.crackle(lastGas && !gas ? 5 : 2);
     lastGas = gas;
@@ -548,7 +633,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
       else door.angle = max(0, was - step * (0.5 + 2.6 * min(1, was * 1.6))); // it falls shut
       if (was && !door.angle) engine.slam();
     });
-    const lit = state.hazard && (time * 1.45) % 1 < 0.5;
+    const lit = (state.hazard || !!state.turn) && (time * 1.45) % 1 < 0.5;
     if (lit !== blink && way > 0.5) engine.tick(lit);
     blink = lit;
     // Nobody is left standing halfway: once the scrolling stops, we get in or stay out.
@@ -570,14 +655,15 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     turn += ((cursor ? cursor.x * 0.16 : 0) - turn) * settle(2);
     show.value = min(1, since / 1.2);
     glow.value = min(1, max(0, since - 0.5) / 1.5);
-    uniforms.uLamps.value = min(1, max(0, since - 0.3) / 0.6) * (0.6 + 0.6 * near);
+    uniforms.uLamps.value = min(1, max(0, since - 0.3) / 0.6) * (0.6 + 0.6 * near) * beam;
   }
 
   function draw() {
     if (gone || !canvas.width || !ready) return;
     if (calm.matches) {
       // A still picture: everything is on.
-      show.value = glow.value = uniforms.uLamps.value = 1;
+      show.value = glow.value = 1;
+      uniforms.uLamps.value = state.lamps ? 1 : 0;
       if (chase < 0.5) uniforms.uRing.value = 1.5;
       uniforms.uRingPower.value = 0.7;
     }
@@ -607,6 +693,11 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     if (now - told > 90) {
       told = now;
       dash.read(drive);
+      // The pages with something that moves, four times a second. The one with the car changes only on a click.
+      if (seat && state.page !== 2 && now - drawn > 250 && (drive.v || music.read().playing)) {
+        drawn = now;
+        dash.screen();
+      }
       tell();
     }
     // With reduced motion the picture moves only while someone drives.
@@ -677,6 +768,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     } else if (held?.id === event.pointerId) {
       const by = ((event.clientX - held.x) / max(480, box.width)) * 5;
       const down = (event.clientY - held.y) / box.height;
+      if (travel > 6) look(false);
       if (way > 0.5) {
         lookYaw = max(-2.5, min(2.5, lookYaw + by * 0.6));
         lookPitch = max(-0.8, min(0.6, lookPitch + down * 1.4));
@@ -696,6 +788,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     main.parentElement!.style.cursor = stick ? "grabbing" : over ? (over === gearLever ? "grab" : "pointer") : "";
   }
   function approach(by: number) {
+    if (by < 0) look(false);
     wayGoal = max(0, min(1, wayGoal + by));
     pause = 0.35;
     if (!calm.matches) return;
@@ -773,7 +866,9 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     "click",
     (event) => {
       if ((event.target as Element).closest("a, button, input, textarea, select, label") || travel > 6) return;
-      under(event)?.click();
+      const hit = under(event);
+      if (hit) hit.click();
+      else look(false);
     },
     { signal },
   );
@@ -801,6 +896,12 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
       else if (event.code === "KeyC") gear(-1);
       else if (event.code === "KeyM") hand(!drive.manual);
       else if (event.code === "KeyP") choose("P");
+      else if (event.code === "KeyL") flip("lamps");
+      else if (event.code === "KeyZ") flip("left");
+      else if (event.code === "KeyX") flip("right");
+      else if (event.code === "KeyB") music.toggle();
+      else if (event.code === "KeyN") music.skip(1);
+      else if (event.code === "Escape") look(false);
       else if (event.code === "Comma") pull(-1);
       else if (event.code === "Period") pull(1);
     },
@@ -852,7 +953,12 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     pull,
     // Into the driver's seat, or out again.
     sit: (inside: boolean) => approach(inside ? 1 : -1),
-    mute: engine.mute,
+    mute(quiet: boolean) {
+      engine.mute(quiet);
+      music.mute(quiet);
+    },
+    flip,
+    music: { toggle: music.toggle, skip: music.skip },
     paint(i: number) {
       coat.body.set(PAINTS[i].body);
       coat.accent.set(PAINTS[i].accent);
@@ -865,6 +971,8 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
       letGo();
       drive = makeCar();
       say = "";
+      trip = { far: 0, time: 0, top: 0 };
+      look(false);
       turnKey(false);
       chase = around = lean = yaw = lift = 0;
       reversing = false;
@@ -875,6 +983,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
       gone = true;
       clearTimeout(sayFor);
       engine.close();
+      music.close();
       cancelAnimationFrame(raf);
       events.abort();
       seen.disconnect();
