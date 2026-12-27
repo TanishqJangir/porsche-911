@@ -11,11 +11,11 @@ export const IDLE = 1050;
 export const REDLINE = 9000;
 const LUG = 1500; // below this the gearbox changes down by itself, also in M
 // Top speed of each gear, in metres a second.
-const GEARS = [21, 32, 44, 56, 67, 77, 84];
-export const TOP = 82.2; // 296 km/h
+const GEARS = [21, 32, 44, 57, 71, 85, 99];
+export const TOP = 349 / 3.6; // the real one stops at 296 km/h
 
 const PULL = 258; // the engine's best push in m/s², in a gear that tops out at 1 m/s
-const DRAG = 3.67e-4; // so that the last gear just reaches TOP
+const DRAG = 1.9e-4; // little enough for the last gear to reach TOP
 // How much of its best the engine gives at this speed: most at 6300 a minute.
 const torque = (rpm: number) => 1 - ((rpm - 6300) / 7500) ** 2;
 // How fast the engine turns in this gear. Reverse is as short as first.

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { LAP, LOCK, TOP, bend, change, look, makeCar, select, shown, step, tip, width, type Input } from "./drive.ts";
+import { LAP, LOCK, bend, change, look, makeCar, select, shown, step, tip, width, type Input } from "./drive.ts";
 
 const run = (car: ReturnType<typeof makeCar>, input: Input, seconds: number, on = true) => {
   for (let t = 0; t < seconds; t += 1 / 60) step(car, input, on, 1 / 60);
@@ -28,7 +28,7 @@ test("it is as quick as the real one, give or take", () => {
   }
   assert.ok(t > 2.5 && t < 4, `0 to 100 in ${t.toFixed(1)} s`);
   run(car, { gas: 1, brake: 0, steer: null }, 60);
-  assert.ok(car.v > TOP * 0.9 && car.v <= TOP);
+  assert.equal(Math.round(car.v * 3.6), 349);
   assert.equal(car.gear, 7);
 });
 
