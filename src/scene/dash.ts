@@ -1,7 +1,7 @@
 import * as THREE from "three";
-import type { Car } from "./drive";
+import { shown, type Car } from "./drive";
 
-const { sin, cos, max, floor, round, PI } = Math;
+const { sin, cos, abs, max, floor, round, PI } = Math;
 
 // The start button: left of the steering wheel, beside the ignition switch, just clear of the rim.
 export const START: THREE.Vector3Tuple = [0.594, 0.655, 0.392];
@@ -41,6 +41,31 @@ export type State = { on: boolean; hazard: boolean; light: boolean; mode: number
 // The rev counter runs from 0 to 10, clockwise from the lower left.
 const dial = (thousands: number) => PI * 0.75 + (thousands / 10) * PI * 1.5;
 
+// The plate on top of the gear lever. y is up from the foot of the lever.
+export function makeKnob() {
+  const dome = new THREE.RingGeometry(0, 0.0125, 48, 6),
+    at = dome.attributes.position;
+  for (let i = 0; i < at.count; i++) at.setZ(i, 0.0017 - (at.getX(i) ** 2 + at.getY(i) ** 2) / 0.04); // as round as the knob
+  const plate = new THREE.Mesh(
+    dome,
+    drawing(256, 256, (c, text) => {
+      c.fillStyle = "#07080a";
+      c.fillRect(0, 0, 256, 256);
+      c.textAlign = "center";
+      ["P", "R", "N", "D"].forEach((name, i) => text(name, 158, 50 + i * 52, 50));
+      text("M", 88, 206, 50);
+      text("−", 88, 160, 40, "#ff4a44");
+      text("+", 88, 246, 40, "#ff4a44");
+      c.fillStyle = "#fff";
+      c.fillRect(114, 203, 20, 6);
+    }),
+  );
+  plate.material.color.setScalar(0.55);
+  plate.position.set(0, 0.1205, -0.0075);
+  plate.lookAt(0, 1.1205, -0.4875);
+  return plate;
+}
+
 // The rev counter and the screen in the middle, laid over the model's own.
 export function makeDash(state: State) {
   const group = new THREE.Group();
@@ -77,7 +102,7 @@ export function makeDash(state: State) {
     text("1/min x 1000", 0, 175, 38, "#9aa3ad");
   });
   // Gear and speed change all the time, so they have a small drawing of their own.
-  let gear = "N",
+  let gear = "P",
     speed = 0;
   const readout = drawing(256, 160, (c, text) => {
     c.fillStyle = "#050607";
@@ -234,8 +259,8 @@ export function makeDash(state: State) {
     },
     // Called some ten times a second while driving; draws only what changed.
     read(car: Car) {
-      const nowGear = car.gear ? String(car.gear) : "N",
-        nowSpeed = round(car.v * 3.6);
+      const nowGear = shown(car),
+        nowSpeed = round(abs(car.v) * 3.6);
       if (nowGear === gear && nowSpeed === speed) return;
       gear = nowGear;
       speed = nowSpeed;

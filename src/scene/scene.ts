@@ -3,8 +3,8 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import { makeEnvironment, numberTexture } from "./backdrop";
-import { makeDash, MODES, START, type State } from "./dash";
-import { bend, grip as hold, LOCK, makeCar, step as advance, TOP, TYRES } from "./drive";
+import { makeDash, makeKnob, MODES, START, type State } from "./dash";
+import { bend, change, GATE, grip as hold, LOCK, makeCar, park, select, shown, step as advance, tip, TOP, TYRES, type Lever } from "./drive";
 import { dress } from "./materials";
 import { PAINTS } from "./paints";
 import { COVER, FINISH, makeUniforms, NUMBER, PLACE, SKY } from "./shaders";
@@ -13,7 +13,7 @@ import { makeWorld } from "./world";
 
 // "Porsche 911 Gt3 Rs" by musiss (sketchfab.com), CC Attribution. Made smaller for the web. Keep this credit.
 const MODEL = "/car.glb";
-const SIZE = 5048716; // its bytes, for the loading bar
+const SIZE = 5062756; // its bytes, for the loading bar
 
 const { sin, cos, tan, exp, min, max, sqrt, abs, hypot, atan2, round, PI } = Math;
 const MIDDLE = -0.3; // halfway between the bumpers, on z
@@ -28,7 +28,7 @@ const ease = (from: number, to: number, x: number) => {
 
 export type Pedal = "gas" | "brake" | "left" | "right";
 // What the page around the scene wants to know.
-export type News = { on: boolean; seat: boolean; driving: boolean; speed: number; gear: string };
+export type News = { on: boolean; seat: boolean; driving: boolean; speed: number; rpm: number; gear: string; lever: Lever; manual: boolean; say: string };
 type Hooks = { loading: (part: number) => void; news: (news: News) => void };
 export type Scene = ReturnType<typeof mountCar>;
 
@@ -93,7 +93,13 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     body: THREE.Object3D | undefined,
     tyres: THREE.Object3D[] = [],
     rolls: THREE.Object3D[] = [],
-    column: THREE.Object3D | undefined;
+    column: THREE.Object3D | undefined,
+    lever: THREE.Object3D | undefined;
+  const paddles: { plate: THREE.Object3D; rest: THREE.Vector3; pulled: number }[] = []; // left, right
+  const tilt = { x: 0, z: 0, push: 0 }; // how the gear lever leans, and a push that springs back
+  let stick: { x: number; y: number; spent: boolean } | null = null; // the hand on the lever
+  let say = "", // a word from the gearbox
+    sayFor: ReturnType<typeof setTimeout> | undefined;
   let drive = makeCar(),
     chase = 0, // from circling the standing car (0) to following it (1)
     lean = 0, // the camera swings out in a bend
@@ -156,11 +162,22 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
       column = car.getObjectByName("STEER");
       tyres = ["TURN_LEFT", "TURN_RIGHT"].flatMap((name) => car.getObjectByName(name) ?? []);
       rolls = ["ROLL_LEFT", "ROLL_RIGHT", "ROLL_BACK_LEFT", "ROLL_BACK_RIGHT"].flatMap((name) => car.getObjectByName(name) ?? []);
+      lever = car.getObjectByName("SHIFTER");
+      if (lever) {
+        lever.matrixAutoUpdate = false;
+        lever.add(makeKnob());
+      }
       for (const roll of rolls) roll.rotation.order = "YXZ";
       if (column) {
         column.updateWorldMatrix(true, false);
         straight.copy(column.quaternion);
         upright.copy(column.matrixWorld).invert();
+        for (const name of ["PADDLE_LEFT", "PADDLE_RIGHT"]) {
+          const plate = car.getObjectByName(name);
+          if (!plate) continue;
+          column.attach(plate); // they turn with the steering wheel
+          paddles.push({ plate, rest: plate.position.clone(), pulled: 0 });
+        }
       }
       for (const [name, side] of [["DOOR_LEFT", 1], ["DOOR_RIGHT", -1]] as const) {
         const hinge = car.getObjectByName(name);
@@ -182,7 +199,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
   // Everything that can be pressed: where it is on the car, how big, when it can be reached and what it does.
   type Switch = { button: HTMLButtonElement; spot: THREE.Object3D; radius: number; name: () => string; near: () => boolean };
   const all: Switch[] = [];
-  let start: HTMLButtonElement | undefined;
+  let start: HTMLButtonElement | undefined, gearLever: HTMLButtonElement | undefined;
   let travel = 0; // how far the pointer went since it was pressed: a drag is no click
   function addSwitch(at: THREE.Vector3Tuple, radius: number, name: Switch["name"], use: () => void, near = () => seat, on: THREE.Object3D = scene) {
     const spot = new THREE.Object3D();
@@ -218,17 +235,17 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
       state.doors[i] = !state.doors[i];
       if (state.doors[i]) {
         engine.latch();
-        drive.v = 0; // nobody drives with an open door
+        park(drive); // nobody drives with an open door
       }
       if (calm.matches) doors[i].angle = state.doors[i] ? WIDE : 0;
     };
     doors.forEach(({ hinge, side }, i) => {
       const name = () => `${state.doors[i] ? "Close" : "Open"} the ${i ? "right" : "left"} door`;
-      addSwitch([side * 0.88, 0.52, 0.08], 0.44, name, swing(i), () => way < 0.1 && drive.v < 1 && camera.position.x * side > 0.9, hinge);
+      addSwitch([side * 0.88, 0.52, 0.08], 0.44, name, swing(i), () => way < 0.1 && abs(drive.v) < 1 && camera.position.x * side > 0.9, hinge);
     });
     start = addSwitch(START, 0.024, () => `${state.on ? "Stop" : "Start"} the engine`, () => turnKey(!state.on));
     doors.forEach(({ hinge, side }, i) => {
-      addSwitch([side * 0.655, 0.762, 0.195], 0.035, () => `${state.doors[i] ? "Close" : "Open"} the ${i ? "right" : "left"} door`, swing(i), () => seat && drive.v < 1, hinge);
+      addSwitch([side * 0.655, 0.762, 0.195], 0.035, () => `${state.doors[i] ? "Close" : "Open"} the ${i ? "right" : "left"} door`, swing(i), () => seat && abs(drive.v) < 1, hinge);
       // The handle of an open door is out of sight: its front corner will do.
       addSwitch([side * 0.69, 0.62, 0.42], 0.1, () => `Close the ${i ? "right" : "left"} door`, swing(i), () => seat && state.doors[i], hinge);
     });
@@ -238,8 +255,10 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     pedal.addEventListener("pointerdown", () => press("gas", true), { signal });
     window.addEventListener("pointerup", () => press("gas", keys.has("gas")), { signal });
     window.addEventListener("pointercancel", () => press("gas", keys.has("gas")), { signal });
-    const toggle = (change: () => void) => () => {
-      change();
+    if (lever) gearLever = addSwitch([0, 0.63, 0.25], 0.035, () => `Gear lever, in ${shown(drive)}. Drag it back or forward, and to the left for M`, () => nudge(1), () => seat, lever);
+    paddles.forEach(({ plate }, i) => addSwitch([i ? 0.236 : 0.444, 0.772, 0.31], 0.02, () => (i ? "Right paddle: gear up" : "Left paddle: gear down"), () => pull(i ? 1 : -1), () => seat, plate));
+    const toggle = (turn: () => void) => () => {
+      turn();
       engine.press();
     };
     const mode = () => `Drive mode: ${MODES[state.mode].name.toLowerCase()}`;
@@ -271,13 +290,64 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     pedals.add(pedal);
     if (pedal === "gas") {
       turnKey(true);
-      if (state.doors[0] || state.doors[1]) {
-        state.doors = [false, false];
-        dash.redraw();
-        for (const each of all) label(each);
-      }
+      shut();
+      if (drive.lever === "P") speak("In P. Hold the brake and pull the lever back to D");
     }
     if (calm.matches && !raf) play();
+  }
+  function shut() {
+    if (!state.doors[0] && !state.doors[1]) return;
+    state.doors = [false, false];
+    dash.redraw();
+    for (const each of all) label(each);
+  }
+  function tell() {
+    const pace = abs(drive.v);
+    hooks.news({ on: state.on, seat, driving: pace > 1, speed: round(pace * 3.6), rpm: round(drive.rpm / 100) * 100, gear: shown(drive), lever: drive.lever, manual: drive.manual, say });
+  }
+  function speak(words: string) {
+    say = words;
+    clearTimeout(sayFor);
+    sayFor = setTimeout(() => {
+      say = "";
+      tell();
+    }, 3500);
+    tell();
+  }
+  // What the gearbox answered: a click, or a tone and the reason.
+  function heard(no: string) {
+    if (no) {
+      engine.refuse();
+      speak(no);
+    } else {
+      engine.press();
+      say = "";
+      if (drive.lever !== "P") shut();
+    }
+    dash.read(drive);
+    for (const each of all) label(each);
+    tell();
+    if (calm.matches && !raf) play();
+    return !no;
+  }
+  const choose = (to: Lever) => ready && heard(select(drive, to, pedals.has("brake"), engine.caught()));
+  const hand = (manual: boolean) => ready && heard(tip(drive, manual));
+  // The lever by one notch: 1 is back, towards the driver. In M it springs back, and back is a gear up, as in the real one.
+  function nudge(by: 1 | -1) {
+    if (!ready) return false;
+    if (drive.manual) {
+      tilt.push = by;
+      return heard(change(drive, by));
+    }
+    const to = GATE[GATE.indexOf(drive.lever) + by];
+    return !!to && choose(to);
+  }
+  // A paddle: 1 is the right one, a gear up.
+  function pull(by: 1 | -1) {
+    if (!ready) return;
+    const paddle = paddles[by > 0 ? 1 : 0];
+    if (paddle) paddle.pulled = 1;
+    heard(change(drive, by));
   }
   function placeSwitches() {
     const W = main.clientWidth,
@@ -314,8 +384,11 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     return { angle: atan2(x, z), out: hypot(x, z) };
   }
 
+  // P is furthest forward and D furthest back; M lies to the left of D.
+  const leans = () => ({ x: drive.manual ? 0.2 : 0, z: [0.24, 0.08, -0.08, -0.24][GATE.indexOf(drive.lever)] });
   function place() {
-    const wide = camera.aspect;
+    const wide = camera.aspect,
+      pace = abs(drive.v);
     const near_ = ease(0, 0.6, way),
       inside = ease(0.5, 1, way);
     // From the nose, past the side, to the tail and back.
@@ -333,7 +406,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     const pitch = mix(atan2(mix(1.02, 0.93, near_) - height, far), lookPitch - 0.14, inside);
     camera.position.set(mix(-sin(angle) * far, SEAT[0], inside), mix(height, SEAT[1], inside), mix(MIDDLE + cos(angle) * far, SEAT[2], inside));
     // The engine is felt in the seat.
-    const shake = calm.matches ? 0 : inside * min(1, drive.rpm / 3500) * 0.0011 + (drive.v / TOP) * 0.0012;
+    const shake = calm.matches ? 0 : inside * min(1, drive.rpm / 3500) * 0.0011 + (pace / TOP) * 0.0012;
     camera.position.x += shake * sin(time * 97);
     camera.position.y += shake * sin(time * 121 + 1);
     const { x, y, z } = camera.position;
@@ -341,7 +414,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
       dy = sin(pitch),
       dz = cos(heading) * cos(pitch);
     camera.lookAt(x + dx, y + dy, z + dz);
-    camera.fov = mix(mix(30, 46 + (drive.v / TOP) * 16, chase), wide < 1 ? 82 : 60, inside);
+    camera.fov = mix(mix(30, 46 + (pace / TOP) * 16, chase), wide < 1 ? 82 : 60, inside);
     camera.near = mix(0.1, 0.03, near_);
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
@@ -351,12 +424,19 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
       windows.envMapIntensity = 1 - 0.85 * inside;
     }
     // The road bends under the car, so the wheels follow it a little even with no hand on the steering wheel.
-    const shown = max(-LOCK, min(LOCK, drive.steer - ((bend(drive.s) * 2.457) / TYRES) * LOCK * min(1, drive.v / 5)));
+    const shown = max(-LOCK, min(LOCK, drive.steer - ((bend(drive.s) * 2.457) / TYRES) * LOCK * min(1, pace / 5)));
     if (column) column.quaternion.copy(straight).multiply(twist.setFromAxisAngle(UP, shown));
+    for (const { plate, rest, pulled } of paddles) plate.position.copy(rest).addScaledVector(UP, -0.009 * pulled); // the column's own y points away from the driver
+    if (lever) {
+      if (calm.matches) Object.assign(tilt, leans(), { push: 0 });
+      // Slanted rather than turned: the foot of the boot stays in its frame.
+      lever.matrix.makeShear(0, 0, tilt.x, tilt.z - tilt.push * 0.13, 0, 0).setPosition(lever.position);
+      lever.matrixWorldNeedsUpdate = true;
+    }
     for (const tyre of tyres) tyre.rotation.y = (-shown / LOCK) * TYRES;
     rolls.forEach((roll, i) => roll.rotation.set(drive.roll, i < 2 ? (-shown / LOCK) * TYRES : 0, 0));
     const turns = engine.rpm(drive.rpm);
-    engine.drive(turns, pedals.has("gas") ? 1 : 0, drive.v, inside, state.mode);
+    engine.drive(turns, pedals.has("gas") ? 1 : 0, pace, inside, state.mode);
     for (const { hinge, side, angle } of doors) hinge.rotation.y = -side * angle;
     if (calm.matches) blink = state.hazard;
     if (blinkers) blinkers.emissiveIntensity = blink ? 7 : 0;
@@ -376,7 +456,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     number.visible = fade.value > 0;
     uniforms.uHeading.value = drive.heading;
     uniforms.uDrive.value = chase;
-    rush.value = calm.matches ? 0 : (drive.v / TOP) ** 1.5 * (1 - 0.7 * inside);
+    rush.value = calm.matches ? 0 : (pace / TOP) ** 1.5 * (1 - 0.7 * inside);
     world.lay(drive, camera.position);
 
     mirrorCamera.copy(camera);
@@ -408,7 +488,8 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     uniforms.uRingPower.value += ((cursor ? 1 : 0.55) * min(1, since) * (1 - ease(0.3, 0.7, way)) - uniforms.uRingPower.value) * settle(3);
     const over = !!cursor && abs(cursor.x) < 0.65 && cursor.y < 0.15 && cursor.y > -0.6;
     near += ((over ? 1 : 0) - near) * settle(over ? 7 : 2);
-    const standing = drive.v < 0.3;
+    const moving = abs(drive.v) > 1.5,
+      standing = abs(drive.v) < 0.3;
     const gas = pedals.has("gas") ? 1 : 0,
       side = (pedals.has("right") ? 1 : 0) - (pedals.has("left") ? 1 : 0);
     const gear = drive.gear;
@@ -416,7 +497,12 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     advance(drive, { gas, brake: pedals.has("brake") ? 1 : 0, steer: wheel, hand: grip !== null }, engine.caught(), step);
     if ((lastGas && !gas && drive.rpm > 4800) || (gear && drive.gear > gear && drive.rpm > 6500)) engine.crackle(lastGas && !gas ? 5 : 2);
     lastGas = gas;
-    chase += ((drive.v > 1.5 ? 1 : 0) - chase) * settle(drive.v > 1.5 ? 1.1 : 1.6);
+    chase += ((moving ? 1 : 0) - chase) * settle(moving ? 1.1 : 1.6);
+    const at = leans();
+    tilt.x += (at.x - tilt.x) * settle(16);
+    tilt.z += (at.z - tilt.z) * settle(16);
+    tilt.push -= tilt.push * settle(9);
+    for (const paddle of paddles) paddle.pulled -= paddle.pulled * settle(9);
     if (chase < 0.001) chase = 0;
     lean += (drive.psi * 0.7 - bend(drive.s) * drive.v * 0.35 - lean) * settle(2.5);
     uniforms.uBrake.value += ((pedals.has("brake") ? 1 : 0) - uniforms.uBrake.value) * settle(18);
@@ -481,7 +567,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     renderer.setRenderTarget(null);
     renderer.render(flat, camera);
   }
-  const busy = () => drive.v > 0 || pedals.size > 0 || grip !== null || chase > 0.01;
+  const busy = () => drive.v !== 0 || (state.on && drive.gear !== 0) || pedals.size > 0 || grip !== null || chase > 0.01;
   function loop(now: number) {
     raf = requestAnimationFrame(loop);
     const step = last ? min(0.1, (now - last) / 1000) : 0;
@@ -492,8 +578,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     if (now - told > 90) {
       told = now;
       dash.read(drive);
-      const { on } = state;
-      hooks.news({ on, seat, driving: drive.v > 1, speed: round(drive.v * 3.6), gear: drive.gear ? String(drive.gear) : "N" });
+      tell();
     }
     // With reduced motion the picture moves only while someone drives.
     if (calm.matches && !busy()) {
@@ -541,7 +626,15 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
       if (before) return approach(((spread() - before) / box.width) * 1.6);
     }
     if (held?.id === event.pointerId) travel = max(travel, hypot(event.clientX - held.fromX, event.clientY - held.fromY));
-    if (held?.id === event.pointerId && grip !== null) {
+    if (held?.id === event.pointerId && stick) {
+      const x = event.clientX - stick.x,
+        y = event.clientY - stick.y;
+      if (!stick.spent && max(abs(x), abs(y)) > 28) {
+        const done = abs(y) > abs(x) ? nudge(y > 0 ? 1 : -1) : x < 0 === drive.manual || hand(x < 0);
+        // In M the lever springs back: one gear for each pull.
+        stick = { x: event.clientX, y: event.clientY, spent: !done || (drive.manual && abs(y) > abs(x)) };
+      }
+    } else if (held?.id === event.pointerId && grip !== null) {
       const at = rim(event);
       if (at) {
         const by = at.angle - grip;
@@ -596,7 +689,8 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     held = { id: event.pointerId, x: event.clientX, y: event.clientY, fromX: event.clientX, fromY: event.clientY };
     travel = 0;
     spin = 0;
-    const at = seat && column ? rim(event) : null;
+    stick = target === gearLever ? { x: event.clientX, y: event.clientY, spent: false } : null;
+    const at = seat && column && !stick ? rim(event) : null;
     grip = at && at.out < 0.2 ? at.angle : null;
     steerGoal = drive.steer;
   }
@@ -605,6 +699,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     if (held?.id === event.pointerId) {
       held = null;
       grip = null;
+      stick = null;
       if (calm.matches) spin = 0;
     }
     if (event.type !== "pointerup" || event.pointerType !== "mouse") cursor = null;
@@ -667,6 +762,12 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
       else if (event.code === "KeyH") engine.horn();
       else if (event.code === "KeyE") turnKey(!state.on);
       else if (event.code === "KeyC") approach(wayGoal > 0.5 ? -1 : 1);
+      else if (event.code === "KeyR") nudge(-1);
+      else if (event.code === "KeyF") nudge(1);
+      else if (event.code === "KeyM") hand(!drive.manual);
+      else if (event.code === "KeyP") choose("P");
+      else if (event.code === "Comma") pull(-1);
+      else if (event.code === "Period") pull(1);
     },
     { signal },
   );
@@ -712,6 +813,9 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
   return {
     press,
     turnKey,
+    choose,
+    hand,
+    pull,
     // Into the driver's seat, or out again.
     sit: (inside: boolean) => approach(inside ? 1 : -1),
     mute: engine.mute,
@@ -726,6 +830,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     home() {
       letGo();
       drive = makeCar();
+      say = "";
       turnKey(false);
       chase = lean = yaw = lift = 0;
       since = 0; // the picture comes up from black again
@@ -733,6 +838,7 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     },
     leave() {
       gone = true;
+      clearTimeout(sayFor);
       engine.close();
       cancelAnimationFrame(raf);
       events.abort();

@@ -15,6 +15,10 @@ npm run build
 | --- | --- |
 | W or ↑ | Accelerate (starts the engine and shuts the doors) |
 | S, ↓ or space | Brake |
+| F and R | Gear lever one notch back, or forward: P, R, N, D |
+| M | Tip the lever over to manual, or back. There F (pull) is a gear up and R (push) a gear down |
+| , and . | Left paddle (gear down) and right paddle (gear up) |
+| P | Park |
 | A and D, or ← and → | Steer |
 | E | Engine on or off |
 | H | Horn |
@@ -22,13 +26,15 @@ npm run build
 | Drag | Look around; on the steering wheel, turn it |
 | Scroll | Sit down, or step out |
 
-The doors, the start button and the switches in the cabin are clicked on the car itself. Touch screens get pedals.
+To drive off: start the engine, hold the brake, pull the lever back to D, let go of the brake. The gearbox works like Porsche's PDK. It leaves P and N only with a foot on the brake, takes R and P only when the car stands, creeps in D, holds the gear at the limiter in M, and refuses a gear that would over-rev the engine. A paddle pulled in D takes over for six seconds.
+
+The gear lever can be dragged, and the paddles, the doors, the start button and the switches in the cabin are clicked on the car itself. Touch screens get pedals.
 
 ## Where things are
 
 - `src/components/showroom.tsx`: the page around the car
 - `src/scene/scene.ts`: puts everything together; camera, doors, switches, input
-- `src/scene/drive.ts`: physics and the shape of the road. The car stays put and the road moves
+- `src/scene/drive.ts`: physics and the shape of the road. The car stays put and the road moves. Also the gearbox
 - `src/scene/world.ts`: road, street lamps, trees
 - `src/scene/shaders.ts`, `materials.ts`, `backdrop.ts`, `dash.ts`, `sound.ts`: what they say
 - `src/scene/paints.ts`: the colours to choose from

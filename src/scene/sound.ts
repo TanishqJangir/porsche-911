@@ -308,6 +308,10 @@ export function makeEngine() {
     press() {
       if (open()) click(2400, 0.03, 0.5);
     },
+    // The gearbox will not do that.
+    refuse() {
+      if (open()) note("sine", 930, 930, 0.16, 0.22);
+    },
     // Never the first sound: a hazard light is only ever on after a press.
     tick(up: boolean) {
       if (context) click(up ? 2600 : 1900, 0.018, 0.4);

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { News, Pedal, Scene } from "@/scene/scene";
+import { GATE, REDLINE } from "@/scene/drive";
 import { PAINTS } from "@/scene/paints";
 
 const PEDALS: { pedal: Pedal; name: string; sign: string }[] = [
@@ -25,13 +26,23 @@ function Button({ children, main, ...rest }: { children: ReactNode; main?: boole
   );
 }
 
+function Gear(props: React.ComponentProps<"button">) {
+  return (
+    <button
+      type="button"
+      className={`pointer-events-auto size-11 cursor-pointer rounded-xl bg-black/45 text-sm font-semibold transition-[background-color,scale] hover:bg-black/70 active:scale-95 aria-pressed:bg-white aria-pressed:text-black ${ring}`}
+      {...props}
+    />
+  );
+}
+
 // The whole page: the car, and the few words and buttons around it.
 export function Showroom() {
   const sceneRef = useRef<HTMLDivElement>(null);
   const switchesRef = useRef<HTMLDivElement>(null);
   const carRef = useRef<Scene | null>(null);
   const [loaded, setLoaded] = useState(0); // from 0 to 1, or -1 when it failed
-  const [news, setNews] = useState<News>({ on: false, seat: false, driving: false, speed: 0, gear: "N" });
+  const [news, setNews] = useState<News>({ on: false, seat: false, driving: false, speed: 0, rpm: 0, gear: "P", lever: "P", manual: false, say: "" });
   const [wheel, setWheel] = useState(false); // the driving controls are out
   const [muted, setMuted] = useState(false);
   const [paint, setPaint] = useState(0);
@@ -46,7 +57,7 @@ export function Showroom() {
           loading: setLoaded,
           news(next) {
             setNews((old) => ((Object.keys(next) as (keyof News)[]).every((key) => old[key] === next[key]) ? old : next));
-            if (next.driving) setWheel(true);
+            if (next.driving || next.say || next.lever !== "P") setWheel(true);
           },
         });
       })
@@ -168,7 +179,32 @@ export function Showroom() {
               <span className="text-6xl leading-none font-semibold tracking-tight">{news.speed}</span>
               <span className="text-sm text-white/85">km/h, gear {news.gear}</span>
             </p>
-            <p className="text-sm text-white/85 pointer-coarse:hidden">W to go, S to brake, A and D to steer, H for the horn</p>
+            <div aria-hidden="true" className="h-1 w-56 overflow-hidden rounded-full bg-white/15">
+              <div className={`h-full origin-left transition-transform duration-100 ${news.rpm > 8400 ? "bg-red-500" : "bg-white"}`} style={{ transform: `scaleX(${news.rpm / REDLINE})` }} />
+            </div>
+            <div role="group" aria-label="Gearbox" className="flex flex-wrap items-center gap-1">
+              {GATE.map((lever) => (
+                <Gear key={lever} aria-label={`Lever to ${lever}`} aria-pressed={news.lever === lever && !news.manual} onClick={() => carRef.current?.choose(lever)}>
+                  {lever}
+                </Gear>
+              ))}
+              <Gear aria-label="Shift by hand" aria-pressed={news.manual} onClick={() => carRef.current?.hand(!news.manual)}>
+                M
+              </Gear>
+              <span className="w-2" />
+              <Gear aria-label="Gear down" onClick={() => carRef.current?.pull(-1)}>
+                −
+              </Gear>
+              <Gear aria-label="Gear up" onClick={() => carRef.current?.pull(1)}>
+                +
+              </Gear>
+            </div>
+            <p role="status" className="min-h-5 text-sm font-medium text-amber-300">
+              {news.say || (news.on && news.lever === "P" ? "Hold the brake and pull the lever back to D" : "")}
+            </p>
+            <p className="max-w-md text-sm leading-relaxed text-white/85 pointer-coarse:hidden">
+              W to go, S to brake, A and D to steer. F pulls the gear lever back, R pushes it forward, M is manual, and the &lt; and &gt; keys are the paddles.
+            </p>
             <div className="hidden w-full justify-between gap-2 pointer-coarse:flex">
               {[PEDALS.slice(0, 2), PEDALS.slice(2)].map((pair) => (
                 <div key={pair[0].pedal} className="flex gap-2">

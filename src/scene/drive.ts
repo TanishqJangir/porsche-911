@@ -8,10 +8,18 @@ export const LOCK = PI * 2.5; // the steering wheel turns one and a quarter time
 export const TYRES = 0.5; // and the front wheels this far with it
 const WHEELBASE = 2.457;
 export const IDLE = 1050;
-const REDLINE = 9000;
+export const REDLINE = 9000;
+const LUG = 1500; // below this the gearbox changes down by itself, also in M
 // Top speed of each gear, in metres a second.
 const GEARS = [21, 32, 44, 56, 67, 77, 84];
 export const TOP = 82.2; // 296 km/h
+
+const PULL = 258; // the engine's best push in m/s², in a gear that tops out at 1 m/s
+const DRAG = 3.67e-4; // so that the last gear just reaches TOP
+// How much of its best the engine gives at this speed: most at 6300 a minute.
+const torque = (rpm: number) => 1 - ((rpm - 6300) / 7500) ** 2;
+// How fast the engine turns in this gear. Reverse is as short as first.
+const turning = (v: number, gear: number) => (gear ? (abs(v) / GEARS[max(gear, 1) - 1]) * REDLINE : 0);
 
 const smooth = (from: number, to: number, x: number) => {
   const t = max(0, min(1, (x - from) / (to - from)));
@@ -30,6 +38,8 @@ export function bend(s: number) {
 export const width = (s: number) => 7 + 45 * smooth(100, 38, abs(lap(s) - SQUARE));
 
 export type Input = { gas: number; brake: number; steer: number | null; hand?: boolean }; // steer from -1 (left) to 1, null: hands off; hand: held with the mouse
+export type Lever = "P" | "R" | "N" | "D";
+export const GATE: Lever[] = ["P", "R", "N", "D"]; // from front to back
 export type Car = ReturnType<typeof makeCar>;
 export function makeCar() {
   return {
@@ -37,14 +47,56 @@ export function makeCar() {
     n: 0,
     psi: 0, // where the nose points, from the road's own direction, to the left
     heading: 0, // the same from the start of the lap: for the sky
-    v: 0,
+    v: 0, // backwards below 0
     pull: 0, // how hard it speeds up (+) or slows down (-), in m/s²
     steer: 0, // the steering wheel, to the right
-    gear: 0, // 0 is neutral
+    lever: "P" as Lever,
+    manual: false, // the lever is tipped over to M
+    hold: 0, // seconds left of shifting by hand in D, after a paddle was pulled
+    gear: 0, // 0 is neutral, -1 reverse
     rpm: 0,
     roll: 0, // how far the wheels have turned
     shift: 0, // seconds left of a gear change
+    cut: 0, // seconds left without fuel: the rev limiter
   };
+}
+
+const standing = (car: Car) => abs(car.v) < 0.3;
+// What the instruments say: P, R, N, D3 or M3.
+export const shown = (car: Car) => (car.lever === "D" ? `${car.manual || car.hold > 0 ? "M" : "D"}${max(car.gear, 1)}` : car.lever);
+
+export const park = (car: Car) => void Object.assign(car, { lever: "P", manual: false, gear: 0, hold: 0, v: 0 });
+// The lever and the paddles. Each gives back why the gearbox refuses, or "" when it did what was asked.
+export function select(car: Car, to: Lever, brake: boolean, on: boolean) {
+  if (to === car.lever) return "";
+  if (!on && (to !== "N" || car.lever === "P")) return "Start the engine first";
+  if ((to === "P" || to === "R") && !standing(car)) return `Stop the car before ${to}`;
+  if (to === "D" && car.v < -0.3) return "Stop the car before D";
+  if (!brake && standing(car) && (car.lever === "P" || (car.lever === "N" && to !== "P"))) return `Hold the brake to leave ${car.lever}`;
+  car.lever = to;
+  car.manual = false;
+  car.hold = 0;
+  car.gear = to === "R" ? -1 : to === "D" ? 1 : 0;
+  while (car.gear > 0 && car.gear < GEARS.length && turning(car.v, car.gear) > 6000) car.gear++;
+  return "";
+}
+export function tip(car: Car, manual: boolean) {
+  if (car.lever !== "D") return "Pull the lever back to D first";
+  car.manual = manual;
+  car.hold = 0;
+  return "";
+}
+export function change(car: Car, by: 1 | -1) {
+  if (car.lever !== "D") return "Pull the lever back to D first";
+  const to = car.gear + by;
+  if (to < 1) return "Already in first";
+  if (to > GEARS.length) return "Already in seventh";
+  if (by < 0 && turning(car.v, to) > REDLINE) return `Too fast for gear ${to}`;
+  if (by > 0 && turning(car.v, to) < LUG) return `Too slow for gear ${to}`;
+  car.gear = to;
+  car.shift = by > 0 ? 0.09 : 0.06;
+  if (!car.manual) car.hold = 6;
+  return "";
 }
 
 // The steering wheel's angle at which the tyres just hold.
@@ -53,19 +105,34 @@ export const grip = (v: number) => min(LOCK, (atan((WHEELBASE * 9.5) / max(v * v
 export function step(car: Car, input: Input, on: boolean, dt: number) {
   if (!dt) return; // the first frame takes no time
   const gas = on ? input.gas : 0;
-  const standing = car.v < 0.3;
+  // Switched off, it goes into P as soon as it stands.
+  if (!on && standing(car)) park(car);
+  const before = car.v,
+    pace = abs(car.v);
   // Both pedals at once: the car stays put and the engine screams.
-  const revving = standing && input.brake > 0 && gas > 0;
+  const revving = standing(car) && input.brake > 0 && gas > 0;
 
   if (car.shift > 0) car.shift -= dt;
-  const thrust = revving || car.shift > 0 ? 0 : gas * 11 * (1 - (car.v / TOP) ** 2) * (car.v < 8 ? 0.7 + car.v * 0.0375 : 1);
-  const slow = input.brake * 15 + (car.v > 0.05 ? 0.25 + car.v * (gas ? 0 : 0.035) : 0);
-  const before = car.v;
-  car.v = max(0, car.v + (thrust - slow) * dt);
-  if (car.v < 0.08 && !gas) car.v = 0;
+  if (car.cut > 0) car.cut -= dt;
+  if (car.hold > 0) car.hold -= dt;
+  const turns = turning(car.v, car.gear);
+  // At the limit the fuel is cut for a moment. In M nothing else happens: changing up is the driver's job.
+  if (gas && turns >= REDLINE) car.cut = 0.06;
+  let thrust = 0;
+  if (on && car.gear && !revving && car.shift <= 0 && car.cut <= 0) {
+    if (gas) {
+      // Pulling away, the clutch slips and lets the engine turn faster than the wheels.
+      const engine = (PULL * torque(max(turns, abs(car.gear) === 1 ? 4000 : 0))) / GEARS[max(car.gear, 1) - 1];
+      thrust = gas * min(engine, 11 * min(1, 0.7 + pace * 0.0375));
+    } else if (!input.brake) thrust = max(0, 1.2 * (1 - pace / 1.7)); // it creeps
+  }
+  const slow = input.brake * 15 + 0.25 + DRAG * pace * pace + (car.gear && !gas ? ((35 / GEARS[max(car.gear, 1) - 1]) * turns) / REDLINE : 0);
+  car.v += (car.gear < 0 ? -1 : 1) * thrust * dt;
+  car.v -= sign(car.v) * min(abs(car.v), slow * dt);
+  car.v = car.lever === "P" ? 0 : min(TOP, car.v);
 
   // The steering wheel: by hand, or on its own back to the middle once the car rolls.
-  const goal = input.steer === null ? (car.v > 1 ? 0 : car.steer) : input.steer * grip(car.v);
+  const goal = input.steer === null ? (pace > 1 ? 0 : car.steer) : input.steer * grip(car.v);
   car.steer += (goal - car.steer) * (1 - exp(-dt * (input.steer === null ? 4 : input.hand ? 16 : 5)));
   car.steer = max(-LOCK, min(LOCK, car.steer));
 
@@ -74,7 +141,7 @@ export function step(car: Car, input: Input, on: boolean, dt: number) {
   const move = car.v * dt;
   const most = 11 / max(car.v * car.v, 1); // tyres hold about this much
   let turn = max(-most, min(most, -tan((car.steer / LOCK) * TYRES) / WHEELBASE)) * move;
-  if (input.steer === null) turn -= car.psi * (1 - exp(-move * 0.06));
+  if (input.steer === null) turn -= car.psi * (1 - exp(-abs(move) * 0.06));
   const along = (car.v * cos(car.psi) * dt) / (1 - car.n * road);
   car.psi += turn;
   car.heading += turn + road * along;
@@ -85,12 +152,12 @@ export function step(car: Car, input: Input, on: boolean, dt: number) {
   if (out > 0) {
     // Never more than a step beyond it, also where the square narrows into the road.
     car.n = sign(car.n) * (room + min(0.8, out * exp(-dt * 12)));
-    if (car.psi * car.n > 0) {
+    if (car.psi * car.n * car.v > 0) {
       const back = car.psi * (1 - exp(-dt * 6));
       car.psi -= back;
       car.heading -= back;
     }
-    if (car.v > 12) car.v -= min(car.v - 12, 14 * dt);
+    if (pace > 12) car.v -= sign(car.v) * min(pace - 12, 14 * dt);
   }
   // No driving the lap backwards: beyond a right angle to the road the nose is led back.
   if (abs(car.psi) > 1.2) {
@@ -103,24 +170,25 @@ export function step(car: Car, input: Input, on: boolean, dt: number) {
   car.roll = (car.roll + move / 0.338) % (2 * PI);
   car.pull += ((car.v - before) / dt - car.pull) * (1 - exp(-dt * 6));
 
-  // The gearbox changes by itself: late with the foot down, early without.
-  const speed = car.v;
-  if (speed < 0.3) car.gear = !gas || revving ? 0 : 1;
-  else if (!car.gear) car.gear = 1;
-  else if (car.shift <= 0) {
-    const turns = (speed / GEARS[car.gear - 1]) * REDLINE;
-    // Braking brings the gears down early, with the engine singing.
-    const up = input.brake ? 8700 : 4200 + 4500 * gas,
-      down = input.brake ? 5600 : up * 0.72;
-    if (turns > up && car.gear < GEARS.length) {
-      car.gear++;
-      car.shift = 0.09;
-    } else if (car.gear > 1 && (speed / GEARS[car.gear - 2]) * REDLINE < down) {
-      car.gear--;
-      car.shift = 0.06;
+  const speed = abs(car.v);
+  if (car.lever === "D") {
+    const now = turning(speed, car.gear);
+    if (speed < 0.3) car.gear = 1;
+    else if (car.shift <= 0) {
+      const byHand = car.manual || car.hold > 0;
+      // By itself: late with the foot down, early without. Braking brings the gears down early, with the engine singing.
+      const up = byHand ? (car.manual ? Infinity : REDLINE - 50) : input.brake ? 8700 : 4200 + 4500 * gas,
+        down = byHand ? LUG : input.brake ? 5600 : up * 0.72;
+      if (now > up && car.gear < GEARS.length) {
+        car.gear++;
+        car.shift = 0.09;
+      } else if (car.gear > 1 && (byHand ? now : turning(speed, car.gear - 1)) < down) {
+        car.gear--;
+        car.shift = 0.06;
+      }
     }
   }
-  const wanted = !on ? 0 : revving ? 7200 : car.gear ? max(IDLE + gas * 1800 * max(0, 1 - speed / 6), (speed / GEARS[car.gear - 1]) * REDLINE) : IDLE;
+  const wanted = !on ? 0 : !car.gear || revving ? IDLE + gas * (7200 - IDLE) : max(IDLE + gas * 1800 * max(0, 1 - speed / 6), turning(speed, car.gear) - (car.cut > 0 ? 600 : 0));
   car.rpm += (min(REDLINE, wanted) - car.rpm) * (1 - exp(-dt * (wanted > car.rpm ? 9 : 14)));
 }
 
