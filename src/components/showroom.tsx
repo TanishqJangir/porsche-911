@@ -203,7 +203,7 @@ export function Showroom() {
               {news.say || (news.on && news.lever === "P" ? "Hold the brake and pull the lever back to D" : "")}
             </p>
             <p className="max-w-md text-sm leading-relaxed text-white/85 pointer-coarse:hidden">
-              W to go, S to brake, A and D to steer. F pulls the gear lever back, R pushes it forward, M is manual, and the &lt; and &gt; keys are the paddles.
+              W to go, S or space to brake, A and D to steer. F is a gear up and C a gear down; from P, F brings the lever to D. M is manual, V changes the view.
             </p>
             <div className="hidden w-full justify-between gap-2 pointer-coarse:flex">
               {[PEDALS.slice(0, 2), PEDALS.slice(2)].map((pair) => (

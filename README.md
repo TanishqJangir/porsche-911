@@ -15,14 +15,15 @@ npm run build
 | --- | --- |
 | W or ↑ | Accelerate (starts the engine and shuts the doors) |
 | S, ↓ or space | Brake |
-| F and R | Gear lever one notch back, or forward: P, R, N, D |
-| M | Tip the lever over to manual, or back. There F (pull) is a gear up and R (push) a gear down |
+| F and C | Gear up and gear down. Outside D: the lever one notch back, or forward (P, R, N, D) |
+| R | Push the lever forward, also out of D |
+| M | Tip the lever over to manual, or back. There, pulling it is a gear up and pushing it a gear down |
 | , and . | Left paddle (gear down) and right paddle (gear up) |
 | P | Park |
 | A and D, or ← and → | Steer |
 | E | Engine on or off |
 | H | Horn |
-| C | Driver's seat, or outside |
+| V | Driver's seat, or outside |
 | Drag | Look around; on the steering wheel, turn it |
 | Scroll | Sit down, or step out |
 

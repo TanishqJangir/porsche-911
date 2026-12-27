@@ -255,7 +255,9 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     pedal.addEventListener("pointerdown", () => press("gas", true), { signal });
     window.addEventListener("pointerup", () => press("gas", keys.has("gas")), { signal });
     window.addEventListener("pointercancel", () => press("gas", keys.has("gas")), { signal });
-    if (lever) gearLever = addSwitch([0, 0.63, 0.25], 0.035, () => `Gear lever, in ${shown(drive)}. Drag it back or forward, and to the left for M`, () => nudge(1), () => seat, lever);
+    if (lever) gearLever = addSwitch([0, 0.615, 0.25], 0.045, () => `Gear lever, in ${shown(drive)}. Drag it back or forward, and to the left for M`, () => nudge(1), () => seat, lever);
+    // A hand that takes hold of it, instead of the ring around the other switches.
+    if (gearLever) gearLever.className = gearLever.className.replace("cursor-pointer", "cursor-grab active:cursor-grabbing").replace(" transition-shadow hover:ring-2 hover:ring-white/50", "");
     paddles.forEach(({ plate }, i) => addSwitch([i ? 0.236 : 0.444, 0.772, 0.31], 0.02, () => (i ? "Right paddle: gear up" : "Left paddle: gear down"), () => pull(i ? 1 : -1), () => seat, plate));
     const toggle = (turn: () => void) => () => {
       turn();
@@ -283,6 +285,8 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     awake = on ? 1 : 0.35;
     setTimeout(draw, 5000); // the needle has settled by then
   }
+  // One key for a gear up and one for down. Outside D they move the lever, so that the same key gets us there.
+  const gear = (by: 1 | -1) => (drive.lever === "D" && !drive.manual ? pull(by) : nudge(by));
   // The foot on a pedal. The first touch of the accelerator also starts the engine and shuts the doors.
   function press(pedal: Pedal, down: boolean) {
     if (!ready || pedals.has(pedal) === down) return;
@@ -663,7 +667,8 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
     const x = ((event.clientX - box.left) / box.width) * 2 - 1,
       y = 1 - ((event.clientY - box.top) / box.height) * 2;
     cursor = abs(x) <= 1 && abs(y) <= 1 ? { x, y } : null;
-    main.parentElement!.style.cursor = cursor && !held && under(event) ? "pointer" : "";
+    const over = cursor && !held && under(event);
+    main.parentElement!.style.cursor = stick ? "grabbing" : over ? (over === gearLever ? "grab" : "pointer") : "";
   }
   function approach(by: number) {
     wayGoal = max(0, min(1, wayGoal + by));
@@ -713,6 +718,8 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
   window.addEventListener("pointerup", leave, options);
   window.addEventListener("pointercancel", leave, options);
   main.parentElement!.addEventListener("pointerdown", grab, options);
+  // A button that is clicked does not keep the focus: the space bar has to stay the brake. The Tab key still reaches it.
+  main.parentElement!.addEventListener("mousedown", (event) => (event.target as Element).closest("button") && event.preventDefault(), { signal });
   main.parentElement!.addEventListener("wheel", wheel, { passive: false, signal });
   // A finger on the steering wheel turns it and does not scroll the page.
   main.parentElement!.addEventListener("touchstart", (event) => grip !== null && event.preventDefault(), { passive: false, signal });
@@ -761,9 +768,10 @@ export function mountCar(main: HTMLDivElement, switches: HTMLDivElement, hooks: 
       } else if (event.repeat || !ready) return;
       else if (event.code === "KeyH") engine.horn();
       else if (event.code === "KeyE") turnKey(!state.on);
-      else if (event.code === "KeyC") approach(wayGoal > 0.5 ? -1 : 1);
+      else if (event.code === "KeyV") approach(wayGoal > 0.5 ? -1 : 1);
       else if (event.code === "KeyR") nudge(-1);
-      else if (event.code === "KeyF") nudge(1);
+      else if (event.code === "KeyF") gear(1);
+      else if (event.code === "KeyC") gear(-1);
       else if (event.code === "KeyM") hand(!drive.manual);
       else if (event.code === "KeyP") choose("P");
       else if (event.code === "Comma") pull(-1);
